@@ -100,7 +100,7 @@ public:
     return inst;
   }
 
-  void save_pcd(PVecPtr pptr, IMUST &xx, int count, const string &savename)
+  bool save_pcd(PVecPtr pptr, IMUST &xx, int count, const string &savename)
   {
     pcl::PointCloud<pcl::PointXYZI> pl_save;
     for(pointVar &pw: *pptr)
@@ -110,8 +110,11 @@ public:
       pl_save.push_back(ap);
     }
     string pcdname = savename + "/" + to_string(count) + ".pcd";
-    if(pcl::io::savePCDFileBinary(pcdname, pl_save)!=0)
+    if(pcl::io::savePCDFileBinary(pcdname, pl_save)!=0) {
       RCLCPP_ERROR(g_node->get_logger(),"Failed to write PCD: %s",pcdname.c_str());
+      return false;
+    }
+    return true;
   }
 
   void save_pose(vector<ScanPose*> &bbuf, string &fname, string posename, string &savepath)
@@ -1840,7 +1843,8 @@ public:
         if(is_save_map)
         {
           for(int i=0; i<mgsize; i++)
-            FileReaderWriter::instance().save_pcd(pvec_buf[i], x_buf[i], win_base + i, savepath + bagname);
+            if(!FileReaderWriter::instance().save_pcd(pvec_buf[i], x_buf[i], win_base + i, savepath + bagname))
+              latch_failure("map_write_failed");
         }
 
         for(int i=0; i<win_size; i++)
@@ -1874,6 +1878,27 @@ public:
       if(!stats.empty()) RCLCPP_INFO(g_node->get_logger(),"%s",stats.c_str());
     }
 
+    // The remaining window has no validated pose-graph edge weights. Preserve
+    // it separately on explicit finish; never append it to alidarState.txt.
+    if(is_finish && is_save_map && !motion_init_flag && !x_buf.empty()) {
+      const string tail=savepath+bagname+"/unmarginalized_tail";
+      std::filesystem::create_directories(tail);
+      ofstream poses(tail+"/tail_poses.txt");
+      if(!poses) RCLCPP_ERROR(g_node->get_logger(),"Cannot open tail pose file");
+      else {
+        poses << "# pre-final-PGO; local PCDs; not part of the saved graph\n";
+        poses << "# id time x y z qx qy qz qw\n";
+        for(size_t i=0;i<x_buf.size() && i<pvec_buf.size();++i) {
+          IMUST &x=x_buf[i];
+          if(!FileReaderWriter::instance().save_pcd(pvec_buf[i],x,win_base+i,tail)) continue;
+          const Eigen::Quaterniond q(x.R);
+          poses << win_base+i << " " << std::setprecision(17) << x.t << " " << x.p.transpose()
+                << " " << q.x() << " " << q.y() << " " << q.z() << " " << q.w() << "\n";
+        }
+        poses.close();
+        if(!poses) RCLCPP_ERROR(g_node->get_logger(),"Failed to write tail pose file");
+      }
+    }
     vector<OctoTree *> octos;
     for(auto iter=surf_map.begin(); iter!=surf_map.end(); iter++)
     {
@@ -2823,6 +2848,7 @@ int main(int argc, char **argv)
 
   pub_odom=g_node->create_publisher<nav_msgs::msg::Odometry>("/Odometry",10);
   pub_status=g_node->create_publisher<std_msgs::msg::String>("/slam/status",rclcpp::QoS(1).transient_local());
+  std::atomic<bool> worker_failed{false};
   {
     // Spin the node in a dedicated thread so subscription callbacks fire while
     // the three worker threads run (they used to call ros::spinOnce()).
@@ -2834,7 +2860,8 @@ int main(int argc, char **argv)
     thread spin_thread([&exec](){ exec.spin(); });
 
     // A worker exception must not terminate the process without a diagnostic.
-    auto worker_failure=[&vs](const char *name,const std::exception &e){
+    auto worker_failure=[&vs,&worker_failed](const char *name,const std::exception &e){
+      worker_failed=true;
       RCLCPP_ERROR(g_node->get_logger(),"%s failed: %s",name,e.what());
       vs.loop_done=true;
       if(rclcpp::ok()) rclcpp::shutdown();
@@ -2877,5 +2904,5 @@ int main(int argc, char **argv)
   for(auto *node:remaining) delete node;
   delete[] mp;
   if(rclcpp::ok()) rclcpp::shutdown();
-  return 0;
+  return worker_failed ? 1 : 0;
 }
