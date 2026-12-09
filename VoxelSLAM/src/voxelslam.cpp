@@ -355,6 +355,15 @@ public:
       cout << "Read " << fname << " done." << "\n\n";
     }
 
+    // Reject invalid cross-session graph indices before building GTSAM factors.
+    if(rclcpp::ok()) for(const auto &edge:edges.edges) {
+      if(edge.m1<0 || edge.m2<0 || size_t(edge.m1)>=multimap_scanPoses.size() ||
+         size_t(edge.m2)>=multimap_scanPoses.size()) throw std::runtime_error("Invalid saved edge session");
+      for(size_t i=0;i<edge.ids1.size();++i)
+        if(edge.ids1[i]<0 || edge.ids2[i]<0 || size_t(edge.ids1[i])>=multimap_scanPoses[edge.m1]->size() ||
+           size_t(edge.ids2[i])>=multimap_scanPoses[edge.m2]->size())
+          throw std::runtime_error("Invalid saved edge pose index");
+    }
     vector<int> ids_all;
     for(int fn=0; fn<fnames.size() && rclcpp::ok(); fn++)
       ids_all.push_back(fn);
@@ -788,6 +797,9 @@ public:
     if(feat.reject_tag_mask<0 || feat.reject_tag_mask>255) throw std::invalid_argument("Invalid Livox tag mask");
     get_param<double>(n,"Sync/max_imu_gap_s",max_imu_gap_s,0.02);
     get_param<double>(n,"Sync/max_scan_s",max_scan_s,0.11);
+    get_param<double>(n,"Sync/stream_timeout_s",stream_timeout_s,1.0);
+    if(!std::isfinite(stream_timeout_s) || !(stream_timeout_s>0))
+      throw std::invalid_argument("Sync.stream_timeout_s must be finite and positive");
     if(vecT.size()!=3 || vecR.size()!=9 || feat.point_filter_num<=0 || !(feat.blind>=0) ||
        !(max_imu_gap_s>0 && max_scan_s>0))
       throw std::invalid_argument("Invalid extrinsic dimensions, sampling or timing");
@@ -2821,9 +2833,23 @@ int main(int argc, char **argv)
     exec.add_node(g_node);
     thread spin_thread([&exec](){ exec.spin(); });
 
-    thread thread_loop(&VOXEL_SLAM::thd_loop_closure, &vs, g_node);
-    thread thread_gba([&vs](){ vs.thd_globalmapping(g_node); vs.gba_stopped=true; });
-    vs.thd_odometry_localmapping(g_node);
+    // A worker exception must not terminate the process without a diagnostic.
+    auto worker_failure=[&vs](const char *name,const std::exception &e){
+      RCLCPP_ERROR(g_node->get_logger(),"%s failed: %s",name,e.what());
+      vs.loop_done=true;
+      if(rclcpp::ok()) rclcpp::shutdown();
+    };
+    thread thread_loop([&](){
+      try { vs.thd_loop_closure(g_node); }
+      catch(const std::exception &e) { worker_failure("loop closure",e); }
+    });
+    thread thread_gba([&](){
+      try { vs.thd_globalmapping(g_node); }
+      catch(const std::exception &e) { worker_failure("global mapping",e); }
+      vs.gba_stopped=true;
+    });
+    try { vs.thd_odometry_localmapping(g_node); }
+    catch(const std::exception &e) { worker_failure("odometry",e); }
     vs.odometry_stopped=true;
 
     thread_loop.join();
