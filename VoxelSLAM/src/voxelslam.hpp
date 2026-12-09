@@ -121,6 +121,8 @@ double last_pcl_time = -1;
 using ImuPtr = sensor_msgs::msg::Imu::SharedPtr;
 double max_imu_gap_s = 0.02;
 double max_scan_s = 0.11;
+// Wall-clock diagnostics only: a paused bag must not manufacture motion.
+double stream_timeout_s = 1.0;
 std::string input_fault;
 size_t backlog = 0;
 void imu_handler(const sensor_msgs::msg::Imu::ConstSharedPtr &m)
@@ -180,7 +182,15 @@ bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<ImuPtr> &imus,
     return false;
   };
   if(!input_fault.empty()) return fail(input_fault);
-  if(pcl_buf.empty()) return false;
+  static double cloud_wait=-1;
+  if(pcl_buf.empty()) {
+    const double now=get_time_sec();
+    if(cloud_wait<0) cloud_wait=now;
+    guard.unlock();
+    if(now-cloud_wait>=stream_timeout_s) report_status("timeout:lidar");
+    return false;
+  }
+  cloud_wait=-1;
   double begin=time_buf.front(), end=begin+pcl_buf.front()->back().curvature;
   static double prior=-1;
   if(point_notime) {
@@ -194,7 +204,9 @@ bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<ImuPtr> &imus,
     static double first_wait=-1;
     static double pending=-1;
     if(pending!=end) { pending=end; first_wait=get_time_sec(); }
-    if(get_time_sec()-first_wait>0.2) report_status("waiting_for_imu");
+    const double waited=get_time_sec()-first_wait;
+    if(waited>=stream_timeout_s) report_status("timeout:imu");
+    else if(waited>0.2) report_status("waiting_for_imu");
     return false;
   }
   auto at=[](const ImuPtr &m){return toSec(m->header.stamp);};
@@ -286,20 +298,26 @@ void read_lidarstate(string filename, vector<ScanPose*> &bl_tem)
     throw std::runtime_error("Cannot open saved pose file");
   }
 
-  string lineStr, str;
+  string lineStr;
   vector<double> nums;
   while(getline(file, lineStr))
   {
     nums.clear();
     stringstream ss(lineStr);
-    while(getline(ss, str, ' '))
-      nums.push_back(stod(str));
-
-    if(nums.size()<8) throw std::runtime_error("Truncated pose record");
+    double value;
+    while(ss >> value) nums.push_back(value);
+    if(!ss.eof()) throw std::runtime_error("Invalid numeric pose record");
+    if(nums.empty()) continue;
+    if((nums.size()!=8 && nums.size()!=20 && nums.size()!=26) ||
+       !std::all_of(nums.begin(),nums.end(),[](double v){return std::isfinite(v);}))
+      throw std::runtime_error("Invalid pose record size or numeric value");
     IMUST xx;
     xx.t = nums[0];
     xx.p << nums[1], nums[2], nums[3];
-    xx.R = Eigen::Quaterniond(nums[7], nums[4], nums[5], nums[6]).matrix();
+    Eigen::Quaterniond q(nums[7], nums[4], nums[5], nums[6]);
+    if(std::abs(q.norm()-1.0)>1e-4) throw std::runtime_error("Invalid saved pose quaternion");
+    xx.R = q.normalized().matrix();
+    if(!bl_tem.empty() && !(xx.t>bl_tem.back()->x.t)) throw std::runtime_error("Nonmonotonic saved pose time");
 
     if(nums.size() >= 20)
     {
@@ -316,6 +334,10 @@ void read_lidarstate(string filename, vector<ScanPose*> &bl_tem)
       for(int i=0; i<6; i++)
         blp->v6[i] = nums[i + 20];
   }
+  // Do not interpret an absent/zero graph variance as an exact constraint.
+  for(size_t i=0;i+1<bl_tem.size();++i)
+    if(!bl_tem[i]->v6.allFinite() || (bl_tem[i]->v6.array()<=0).any())
+      throw std::runtime_error("Saved pose graph weights missing or invalid");
 }
 
 double get_memory()
