@@ -24,14 +24,12 @@ using PVecPtr = shared_ptr<vector<pointVar>>;
 void down_sampling_pvec(PVec &pvec, double voxel_size, pcl::PointCloud<PointType> &pl_keep)
 {
   unordered_map<VOXEL_LOC, pair<pointVar, int>> feat_map;
-  float loc_xyz[3];
+  double loc_xyz[3];
   for(pointVar &pv: pvec)
   {
     for(int j=0; j<3; j++)
     {
-      loc_xyz[j] = pv.pnt[j] / voxel_size;
-      if(loc_xyz[j] < 0)
-        loc_xyz[j] -= 1.0;
+      loc_xyz[j] = std::floor(pv.pnt[j] / voxel_size);
     }
 
     VOXEL_LOC position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
@@ -1538,11 +1536,10 @@ void cut_voxel(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVecPtr pvec, int 
   {
     pointVar &pv = (*pvec)[i];
     Eigen::Vector3d &pw = pwld[i];
-    float loc[3];
+    double loc[3];
     for(int j=0; j<3; j++)
     {
-      loc[j] = pw[j] / voxel_size;
-      if(loc[j] < 0) loc[j] -= 1;
+      loc[j] = std::floor(pw[j] / voxel_size);
     }
 
     VOXEL_LOC position(loc[0], loc[1], loc[2]);
@@ -1578,12 +1575,11 @@ void cut_voxel_multi(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVecPtr pvec
   {
     pointVar &pv = (*pvec)[i];
     Eigen::Vector3d &pw = pwld[i];
-    float loc[3];
+    double loc[3];
     for(int j=0; j<3; j++)
     {
       // loc[j] = pv.world[j] / voxel_size;
-      loc[j] = pw[j] / voxel_size;
-      if(loc[j] < 0) loc[j] -= 1;
+      loc[j] = std::floor(pw[j] / voxel_size);
     }
 
     VOXEL_LOC position(loc[0], loc[1], loc[2]);
@@ -1672,11 +1668,10 @@ void cut_voxel(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVec &pvec, int wd
 {
   for(pointVar &pv: pvec)
   {
-    float loc[3];
+    double loc[3];
     for(int j=0; j<3; j++)
     {
-      loc[j] = pv.pnt[j] / voxel_size;
-      if(loc[j] < 0) loc[j] -= 1;
+      loc[j] = std::floor(pv.pnt[j] / voxel_size);
     }
 
     VOXEL_LOC position(loc[0], loc[1], loc[2]);
@@ -1705,11 +1700,10 @@ int match(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, Eigen::Vector3d &wld, P
 {
   int flag = 0;
 
-  float loc[3];
+  double loc[3];
   for(int j=0; j<3; j++)
   {
-    loc[j] = wld[j] / voxel_size;
-    if(loc[j] < 0) loc[j] -= 1;
+    loc[j] = std::floor(wld[j] / voxel_size);
   }
   VOXEL_LOC position(loc[0], loc[1], loc[2]);
   auto iter = feat_map.find(position);
