@@ -9,10 +9,12 @@ struct Navigation {
   using Path=nav_msgs::msg::Path;
   using TF=geometry_msgs::msg::TransformStamped;
   using Odom=nav_msgs::msg::Odometry;
+  using PoseMsg=geometry_msgs::msg::PoseStamped;
   Pose map_odom=Pose::Identity(),imu_body=Pose::Identity();
   std::string child="imu_link";
   std::shared_ptr<tf2_ros::StaticTransformBroadcaster> fixed;
   rclcpp::Publisher<Odom>::SharedPtr corrected;
+  rclcpp::Publisher<PoseMsg>::SharedPtr pose_map_pub,pose_odom_pub;
   rclcpp::Publisher<Path>::SharedPtr map_pub,odom_pub;
   Path map_path,odom_path;
   int cap=300,stride=5,tick=0;
@@ -59,6 +61,8 @@ struct Navigation {
       fixed->sendTransform(frames);
     }
     corrected=n->create_publisher<Odom>("/Odometry_Corrected",10);
+    pose_map_pub=n->create_publisher<PoseMsg>("/slam/pose_map",10);
+    pose_odom_pub=n->create_publisher<PoseMsg>("/slam/pose_odom",10);
     if(show_map) map_pub=n->create_publisher<Path>("/slam_path_corrected",1);
     if(show_odom) odom_pub=n->create_publisher<Path>("/slam_path_continuous",1);
   }
@@ -70,6 +74,8 @@ struct Navigation {
     // PGO changes history non-rigidly. Begin a new corrected visualization segment.
     map_path.poses.clear();
   }
+  // Compatibility Odometry topics carry pose only. Twist and covariances
+  // have no validated estimate here; use the explicit PoseStamped topics.
   static Odom message(const TF &tf) {
     Odom m; m.header=tf.header; m.child_frame_id=tf.child_frame_id;
     auto &p=m.pose.pose.position; const auto &v=tf.transform.translation;
@@ -92,6 +98,11 @@ struct Navigation {
     const auto local=message(ob);
     const auto global=message(transform("map",child,mi*imu_body,stamp));
     pub_odom->publish(local); corrected->publish(global);
+    auto publish_pose=[](const rclcpp::Publisher<PoseMsg>::SharedPtr &pub,const Odom &m){
+      if(!pub || pub->get_subscription_count()==0) return;
+      PoseMsg out; out.header=m.header; out.pose=m.pose.pose; pub->publish(out);
+    };
+    publish_pose(pose_odom_pub,local); publish_pose(pose_map_pub,global);
     if((map_pub || odom_pub) && ++tick>=stride) {
       tick=0; bool send=x.t-last>=1.0/hz;
       if(send) last=x.t;
