@@ -1371,14 +1371,13 @@ public:
     // }
     // return;
 
-    int thd_num = thread_num;
-    if(feat_map.size()<size_t(thd_num)) return;
+    const int g_size = feat_map.size();
+    if(g_size == 0) return;
+    const int thd_num = std::min(thread_num, g_size);
     vector<vector<OctoTree*>*> octs;
     for(int i=0; i<thd_num; i++)
       octs.push_back(new vector<OctoTree*>());
 
-    int g_size = feat_map.size();
-    if(g_size < thd_num) return;
     vector<thread*> mthreads(thd_num);
     double part = 1.0 * g_size / thd_num;
     int cnt = 0;
@@ -1441,10 +1440,10 @@ public:
     //   iter->second->tras_opt(voxopt);
     // }
 
-    int thd_num = thread_num;
+    const int g_size = feat_map.size();
+    if(g_size == 0) return;
+    const int thd_num = std::min(thread_num, g_size);
     vector<vector<OctoTree*>> octss(thd_num);
-    int g_size = feat_map.size();
-    if(g_size < thd_num) return;
     vector<thread*> mthreads(thd_num);
     double part = 1.0 * g_size / thd_num;
     int cnt = 0;
@@ -2638,7 +2637,8 @@ public:
 
       double tg1 = get_time_sec();
 
-      Keyframe *gba_smp = new Keyframe(smp_local[0]->x0);
+      // Use the state snapshot taken under table_guard.
+      Keyframe *gba_smp = new Keyframe(xs[0]);
       vector<int> mps{smp_mp};
       HBA_add_edge(xs, smp_local, gba_edges1, mps, 1, 2, gba_smp->plptr);
       gba_smp->id = smp_local[0]->id;
