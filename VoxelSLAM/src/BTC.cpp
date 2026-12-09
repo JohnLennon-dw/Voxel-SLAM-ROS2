@@ -69,6 +69,8 @@ void read_parameters(ConfigSetting &config_setting, int isHighFly)
 
 double binary_similarity(const BinaryDescriptor &b1,
                          const BinaryDescriptor &b2) {
+  if (b1.occupy_array_.size() != b2.occupy_array_.size() ||
+      b1.summary_ + b2.summary_ == 0) return 0.0;
   double dis = 0;
   for (size_t i = 0; i < b1.occupy_array_.size(); i++) {
     // to be debug hanming distance
@@ -193,6 +195,12 @@ void STDescManager::GenerateSTDescs(
   }
   std::vector<BinaryDescriptor> binary_list;
   binary_extractor(merge_plane_list, input_cloud, binary_list);
+  // get_project_plane owns its newly merged planes. merge_plane may borrow
+  // those pointers or allocate new planes. Release each allocation once.
+  for (BTCPlane *p : merge_plane_list)
+    if (std::find(proj_plane_list.begin(), proj_plane_list.end(), p) == proj_plane_list.end())
+      delete p;
+  for (BTCPlane *p : proj_plane_list) delete p;
   // history_binary_list_.push_back(binary_list);
   // corner_cloud_vec_.push_back(corner_points);
   // std::cout << "[Description] corners size:" << binary_list.size() << std::endl;
@@ -216,7 +224,8 @@ void STDescManager::SearchLoop(
     std::pair<Eigen::Vector3d, Eigen::Matrix3d> &loop_transform,
     std::vector<std::pair<STD, STD>> &loop_std_pair, pcl::PointCloud<pcl::PointXYZINormal>::Ptr pl_cur) 
 {
-  if (stds_vec.size() == 0) {
+  if (stds_vec.empty() || plane_cloud_vec_.empty() || data_base_.empty() ||
+      !pl_cur || pl_cur->empty()) {
     // ROS_ERROR_STREAM("No STDescs!");
     loop_result = std::pair<int, double>(-1, 0);
     return;
@@ -295,10 +304,7 @@ void STDescManager::init_voxel_map(
                         input_cloud->points[i].z);
     double loc_xyz[3];
     for (int j = 0; j < 3; j++) {
-      loc_xyz[j] = p_c[j] / config_setting_.voxel_size_;
-      if (loc_xyz[j] < 0) {
-        loc_xyz[j] -= 1.0;
-      }
+      loc_xyz[j] = std::floor(p_c[j] / config_setting_.voxel_size_);
     }
     BTCVOXEL_LOC position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1],
                        (int64_t)loc_xyz[2]);
@@ -356,6 +362,7 @@ void STDescManager::get_project_plane(
       origin_list.push_back(iter->second->plane_ptr_);
     }
   }
+  if (origin_list.empty()) return;
   for (size_t i = 0; i < origin_list.size(); i++)
     origin_list[i]->id_ = 0;
   int current_id = 1;
@@ -461,6 +468,8 @@ void STDescManager::get_project_plane(
     if (is_merge) {
       merge_flag.push_back(merge_plane->id_);
       merge_list.push_back(merge_plane);
+    } else {
+      delete merge_plane;
     }
   }
   project_plane_list = merge_list;
@@ -472,6 +481,7 @@ void STDescManager::merge_plane(std::vector<BTCPlane *> &origin_list,
     merge_plane_list = origin_list;
     return;
   }
+  if (origin_list.empty()) return;
   for (size_t i = 0; i < origin_list.size(); i++)
     origin_list[i]->id_ = 0;
   int current_id = 1;
@@ -573,6 +583,8 @@ void STDescManager::merge_plane(std::vector<BTCPlane *> &origin_list,
     if (is_merge) {
       merge_flag.push_back(merge_plane->id_);
       merge_plane_list.push_back(merge_plane);
+    } else {
+      delete merge_plane;
     }
   }
 }
@@ -940,6 +952,7 @@ void STDescManager::non_maxi_suppression(
   std::vector<int> pre_count_list;
   std::vector<bool> is_add_list;
   for (auto &var : binary_list) {
+    if (!var.location_.allFinite()) return;
     pcl::PointXYZ pi;
     pi.x = var.location_[0];
     pi.y = var.location_[1];
@@ -992,6 +1005,7 @@ void STDescManager::generate_std(
   std::unordered_map<BTCVOXEL_LOC, bool> feat_map;
   pcl::PointCloud<pcl::PointXYZ> key_cloud;
   for (auto &var : binary_list) {
+    if (!var.location_.allFinite()) return;
     pcl::PointXYZ pi;
     pi.x = var.location_[0];
     pi.y = var.location_[1];
@@ -1074,7 +1088,6 @@ void STDescManager::generate_std(
           d_p.z = c * 1000;
           BTCVOXEL_LOC position((int64_t)d_p.x, (int64_t)d_p.y, (int64_t)d_p.z);
           auto iter = feat_map.find(position);
-          Eigen::Vector3d normal_1, normal_2, normal_3;
           BinaryDescriptor binary_A;
           BinaryDescriptor binary_B;
           BinaryDescriptor binary_C;
@@ -1115,9 +1128,8 @@ void STDescManager::generate_std(
             single_descriptor.binary_C_ = binary_C;
             single_descriptor.center_ = (A + B + C) / 3;
             single_descriptor.triangle_ << scale * a, scale * b, scale * c;
-            single_descriptor.angle_[0] = fabs(5 * normal_1.dot(normal_2));
-            single_descriptor.angle_[1] = fabs(5 * normal_1.dot(normal_3));
-            single_descriptor.angle_[2] = fabs(5 * normal_3.dot(normal_2));
+            // Legacy field is not used by BTC matching; no measured normals here.
+            single_descriptor.angle_.setZero();
             // single_descriptor.angle << 0, 0, 0;
             single_descriptor.frame_number_ = frame_id;
             // single_descriptor.score_frame_.push_back(frame_number);
@@ -1140,6 +1152,7 @@ void STDescManager::candidate_selector(
     std::vector<STD> &current_STD_list,
     std::vector<STDMatchList> &candidate_matcher_vec) 
 {
+  if (plane_cloud_vec_.empty() || data_base_.empty()) return;
   std::vector<double> match_array(plane_cloud_vec_.size(), 0);
   std::vector<int> match_list_index;
   std::vector<Eigen::Vector3i> voxel_round;
@@ -1192,6 +1205,8 @@ void STDescManager::candidate_selector(
           bool is_push_position = false;
           for (size_t j = 0; j < iter->second.size(); j++) 
           {
+            if (iter->second[j].frame_number_ < 0 ||
+                size_t(iter->second[j].frame_number_) >= match_array.size()) continue;
             if ((descriptor.frame_number_ -
                   iter->second[j].frame_number_) >
                 config_setting_.skip_near_num_) 
