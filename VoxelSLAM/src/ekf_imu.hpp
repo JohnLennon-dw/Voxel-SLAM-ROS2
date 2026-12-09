@@ -29,6 +29,7 @@ public:
   string imu_topic = "/livox/imu";
 
   int point_notime = 0;
+  bool single_deskew=true;
 
   IMUEKF()
   {
@@ -140,7 +141,7 @@ public:
       pos_imu = head.p;
       angvel_avr = head.bg;
 
-      for(; it_pcl->curvature > head.t; it_pcl--)
+      for(; it_pcl->curvature > head.t || (single_deskew && it_pcl->curvature==head.t); it_pcl--)
       {
         dt = it_pcl->curvature - head.t;
 
@@ -153,7 +154,7 @@ public:
         it_pcl->x = P_compensate(0);
         it_pcl->y = P_compensate(1);
         it_pcl->z = P_compensate(2);
-        if(it_pcl == pcl_in.begin()) break;
+        if(it_pcl == pcl_in.begin()) { if(single_deskew) return; break; }
       }
     }
 

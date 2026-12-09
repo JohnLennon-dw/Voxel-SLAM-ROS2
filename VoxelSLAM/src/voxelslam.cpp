@@ -491,6 +491,7 @@ public:
 
   }
 
+  bool single_deskew=true;
   void motion_blur(pcl::PointCloud<PointType> &pl, PVec &pvec, IMUST xc, IMUST xl, deque<sensor_msgs::msg::Imu::SharedPtr> &imus, double pcl_beg_time, IMUST &extrin_para)
   {
     xc.bg = xl.bg; xc.ba = xl.ba;
@@ -549,7 +550,7 @@ public:
       pos_imu = head.p;
       angvel_avr = head.bg;
 
-      for(; it_pcl->curvature > head.t; it_pcl--)
+      for(; it_pcl->curvature > head.t || (single_deskew && it_pcl->curvature==head.t); it_pcl--)
       {
         double dt = it_pcl->curvature - head.t;
         Eigen::Matrix3d R_i = R_imu * Exp(angvel_avr, dt);
@@ -560,7 +561,7 @@ public:
 
         pv.pnt = P_compensate;
         pvec.push_back(pv);
-        if(it_pcl == pl.begin()) break;
+        if(it_pcl == pl.begin()) { if(single_deskew) return; break; }
       }
 
     }
@@ -807,6 +808,8 @@ public:
     scanPoses = new vector<ScanPose*>();
     keyframes = new vector<Keyframe*>();
 
+    get_param<bool>(n,"Model/single_deskew",odom_ekf.single_deskew,true);
+    Initialization::instance().single_deskew=odom_ekf.single_deskew;
     get_param<bool>(n,"Model/correct_covariance",correct_covariance,true);
     n->declare_parameter<bool>("finish",false);
     string lid_topic, imu_topic;
