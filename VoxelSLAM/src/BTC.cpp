@@ -157,6 +157,15 @@ void STDescManager::GenerateSTDescs(
     pcl::PointCloud<pcl::PointXYZI>::Ptr &input_cloud,
     std::vector<STD> &stds_vec, int id) 
 { // step1, voxelization and plane dection
+  // Keep frame slots aligned with AddSTDescs, even for empty input.
+  stds_vec.clear();
+  if (!input_cloud || input_cloud->empty()) {
+    pcl::PointCloud<pcl::PointXYZINormal>::Ptr empty_plane(
+        new pcl::PointCloud<pcl::PointXYZINormal>);
+    empty_plane->header.seq = id;
+    plane_cloud_vec_.push_back(empty_plane);
+    return;
+  }
   std::unordered_map<BTCVOXEL_LOC, BTCOctoTree *> voxel_map;
   init_voxel_map(input_cloud, voxel_map);
   pcl::PointCloud<pcl::PointXYZINormal>::Ptr plane_cloud(
@@ -989,21 +998,23 @@ void STDescManager::generate_std(
     pi.z = var.location_[2];
     key_cloud.push_back(pi);
   }
+  if (key_cloud.size() < 3 || config_setting_.descriptor_near_num_ < 3) return;
   pcl::KdTreeFLANN<pcl::PointXYZ>::Ptr kd_tree(
       new pcl::KdTreeFLANN<pcl::PointXYZ>);
   kd_tree->setInputCloud(key_cloud.makeShared());
-  int K = config_setting_.descriptor_near_num_;
+  int K = std::min<size_t>(config_setting_.descriptor_near_num_, key_cloud.size());
   std::vector<int> pointIdxNKNSearch(K);
   std::vector<float> pointNKNSquaredDistance(K);
   for (size_t i = 0; i < key_cloud.size(); i++) 
   {
     pcl::PointXYZ searchPoint = key_cloud.points[i];
-    if (kd_tree->nearestKSearch(searchPoint, K, pointIdxNKNSearch,
-                                pointNKNSquaredDistance) > 0) 
+    const int found = kd_tree->nearestKSearch(searchPoint, K, pointIdxNKNSearch,
+                                             pointNKNSquaredDistance);
+    if (found >= 3)
     {
-      for (int m = 1; m < K - 1; m++) 
+      for (int m = 1; m < found - 1; m++)
       {
-        for (int n = m + 1; n < K; n++) 
+        for (int n = m + 1; n < found; n++) 
         {
           pcl::PointXYZ p1 = searchPoint;
           pcl::PointXYZ p2 = key_cloud.points[pointIdxNKNSearch[m]];
@@ -1406,8 +1417,8 @@ void STDescManager::triangle_solver(std::pair<STD, STD> &std_pair,
   ref.col(1) = std_pair.second.binary_B_.location_ - std_pair.second.center_;
   ref.col(2) = std_pair.second.binary_C_.location_ - std_pair.second.center_;
   Eigen::Matrix3d covariance = src * ref.transpose();
-  Eigen::JacobiSVD<Eigen::Matrix3d> svd(covariance, Eigen::ComputeThinU |
-                                                        Eigen::ComputeThinV);
+  Eigen::JacobiSVD<Eigen::Matrix3d> svd(covariance, Eigen::ComputeFullU |
+                                                        Eigen::ComputeFullV);
   Eigen::Matrix3d V = svd.matrixV();
   Eigen::Matrix3d U = svd.matrixU();
   rot = V * U.transpose();
@@ -1423,6 +1434,8 @@ double STDescManager::plane_geometric_verify(
     const pcl::PointCloud<pcl::PointXYZINormal>::Ptr &source_cloud,
     const pcl::PointCloud<pcl::PointXYZINormal>::Ptr &target_cloud,
     const std::pair<Eigen::Vector3d, Eigen::Matrix3d> &transform) {
+  if (!source_cloud || !target_cloud || source_cloud->empty() || target_cloud->empty())
+    return 0.0;
   Eigen::Vector3d t = transform.first;
   Eigen::Matrix3d rot = transform.second;
   pcl::KdTreeFLANN<pcl::PointXYZ>::Ptr kd_tree(
