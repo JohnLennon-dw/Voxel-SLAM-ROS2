@@ -99,6 +99,8 @@ class Features
 {
 public:
   int lidar_type, point_filter_num;
+  int reject_tag_mask=0;
+  bool verify_timebase=true;
   double blind = 1;
   double omega_l = 3610;
 
@@ -147,12 +149,15 @@ public:
   void livox_handler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
   {
     if(msg->point_num != msg->points.size()) return;
+    const uint64_t ns=uint64_t(msg->header.stamp.sec)*1000000000ULL+msg->header.stamp.nanosec;
+    if(verify_timebase && msg->timebase!=ns) return;
     int plsize = msg->point_num;
     pl_full.reserve(plsize);
 
     for(int i=0; i<plsize; i++)
     {
       PointType ap;
+      if(msg->points[i].tag & reject_tag_mask) continue;
       ap.x = msg->points[i].x;
       ap.y = msg->points[i].y;
       ap.z = msg->points[i].z;
@@ -296,6 +301,7 @@ public:
 
     int plsize = pl_orig.points.size();
     pl_full.reserve(plsize);
+    if(!plsize) return;
     double time_head = pl_orig.points[0].timestamp;
     for(int i=0; i<plsize; i++)
     {
@@ -330,6 +336,7 @@ public:
 
     int plsize = pl_orig.points.size();
     pl_full.reserve(plsize);
+    if(!plsize) return toSec(msg->header.stamp);
     double t0 = pl_orig[0].timestamp;
     for(int i=0; i<plsize; i++)
     {

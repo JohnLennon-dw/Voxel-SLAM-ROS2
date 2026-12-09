@@ -44,29 +44,20 @@ Visualization Manager:
       Style: Points
       Size (Pixels): 2
       Color Transformer: AxisColor
-    - Class: rviz_default_plugins/PointCloud2
-      Name: PreviousMap
+    - Class: rviz_default_plugins/Path
+      Name: Corrected
       Enabled: true
       Topic:
-        Value: /map_pmap
-        Depth: 5
-        Durability Policy: Volatile
-        Reliability Policy: Reliable
-      Style: Points
-      Size (Pixels): 2
-      Color Transformer: Intensity
-    - Class: rviz_default_plugins/PointCloud2
-      Name: Path
+        Value: /slam_path_corrected
+        Depth: 1
+      Color: 235; 109; 50
+    - Class: rviz_default_plugins/Path
+      Name: Local
       Enabled: true
       Topic:
-        Value: /map_path
-        Depth: 5
-        Durability Policy: Volatile
-        Reliability Policy: Reliable
-      Style: Points
-      Size (Pixels): 4
-      Color Transformer: FlatColor
-      Color: 255; 0; 0
+        Value: /slam_path_continuous
+        Depth: 1
+      Color: 68; 194; 237
   Global Options:
     Background Color: 48; 48; 48
     Fixed Frame: map

@@ -11,57 +11,22 @@ public:
     return inst;
   }
 
-  void pub_odom_func(IMUST &xc)
+  void pub_localtraj(const PLV(3) &world,const IMUST &x)
   {
-    if(!rclcpp::ok()) return;
-    geometry_msgs::msg::TransformStamped tf;
-    fromSec(tf.header.stamp,xc.t);
-    tf.header.frame_id=g_world_frame; tf.child_frame_id=g_body_frame;
-    Eigen::Quaterniond q(xc.R); q.normalize();
-    auto &t=tf.transform.translation; t.x=xc.p.x(); t.y=xc.p.y(); t.z=xc.p.z();
-    auto &a=tf.transform.rotation; a.x=q.x(); a.y=q.y(); a.z=q.z(); a.w=q.w();
-    g_tf_br->sendTransform(tf);
-    nav_msgs::msg::Odometry msg;
-    msg.header=tf.header; msg.child_frame_id=tf.child_frame_id;
-    msg.pose.pose.orientation=a;
-    auto &p=msg.pose.pose.position; p.x=t.x; p.y=t.y; p.z=t.z;
-    pub_odom->publish(msg);
+    navigation.publish(x);
+    if(!wanted(pub_scan)) return;
+    pcl::PointCloud<PointType> scan; scan.reserve(world.size());
+    for(const auto &p:world) {
+      PointType v{}; v.x=p.x(); v.y=p.y(); v.z=p.z(); scan.push_back(v);
+    }
+    pub_pl_func(scan,pub_scan,x.t);
   }
 
-  void pub_localtraj(PLV(3) &pwld, double jour, IMUST &x_curr, int cur_session, pcl::PointCloud<PointType> &pcl_path)
-  {
-    pub_odom_func(x_curr);
-    if(wanted(pub_scan)) {
-    pcl::PointCloud<PointType> pcl_send;
-    pcl_send.reserve(pwld.size());
-    for(Eigen::Vector3d &pw: pwld)
-    {
-      Eigen::Vector3d pvec = pw;
-      PointType ap;
-      ap.x = pvec.x();
-      ap.y = pvec.y();
-      ap.z = pvec.z();
-      pcl_send.push_back(ap);
-    }
-    pub_pl_func(pcl_send, pub_scan, x_curr.t);
-    }
-
-    Eigen::Vector3d pcurr = x_curr.p;
-
-    PointType ap;
-    ap.x = pcurr[0];
-    ap.y = pcurr[1];
-    ap.z = pcurr[2];
-    ap.curvature = jour;
-    ap.intensity = cur_session;
-    pcl_path.push_back(ap);
-    pub_pl_func(pcl_path, pub_curr_path);
-  }
-
-  void pub_localmap(int mgsize, int cur_session, vector<PVecPtr> &pvec_buf, vector<IMUST> &x_buf, pcl::PointCloud<PointType> &pcl_path, int win_base, int win_count)
+  void pub_localmap(int mgsize, int cur_session, vector<PVecPtr> &pvec_buf, vector<IMUST> &x_buf)
   {
     pcl::PointCloud<PointType> pcl_send;
-    if(wanted(pub_cmap)) for(int i=0; i<mgsize; i++)
+    if(!navigation.increment || !wanted(pub_cmap)) return;
+    for(int i=0; i<mgsize; i++)
     {
       for(int j=0; j<pvec_buf[i]->size(); j+=3)
       {
@@ -76,46 +41,18 @@ public:
       }
     }
 
-    for(int i=0; i<win_count; i++)
-    {
-      Eigen::Vector3d pcurr = x_buf[i].p;
-      pcl_path[i+win_base].x = pcurr[0];
-      pcl_path[i+win_base].y = pcurr[1];
-      pcl_path[i+win_base].z = pcurr[2];
-    }
-
-    pub_pl_func(pcl_path, pub_curr_path);
     pub_pl_func(pcl_send, pub_cmap, x_buf[mgsize-1].t);
-  }
-
-  void pub_global_path(vector<vector<ScanPose*>*> &relc_bl_buf, PubCloud &pub_relc, vector<int> &ids)
-  {
-    if(!wanted(pub_relc)) return;
-    pcl::PointCloud<pcl::PointXYZI> pl;
-    pcl::PointXYZI pp;
-    int idsize = ids.size();
-
-    for(int i=0; i<idsize; i++)
-    {
-      pp.intensity = ids[i];
-      for(ScanPose* bl: *(relc_bl_buf[ids[i]]))
-      {
-        pp.x = bl->x.p[0]; pp.y = bl->x.p[1]; pp.z = bl->x.p[2];
-        pl.push_back(pp);
-      }
-    }
-    pub_pl_func(pl, pub_relc);
   }
 
   void pub_globalmap(vector<vector<Keyframe*>*> &relc_submaps, vector<int> &ids, PubCloud &pub)
   {
-    if(!wanted(pub)) return;
+    if(!navigation.global_map || !wanted(pub)) return;
     pcl::PointCloud<pcl::PointXYZI> pl;
     pub_pl_func(pl, pub);
     pcl::PointXYZI pp;
 
-    uint interval_size = 5e6;
-    uint psize = 0;
+    const size_t interval_size = 5000000;
+    size_t psize = 0;
     for(int id: ids)
     {
       vector<Keyframe*> &smps = *(relc_submaps[id]);
@@ -408,7 +345,6 @@ public:
     }
 
     vector<int> ids_all;
-    if(acsize<1 || mgsize<1 || mgsize>acsize) throw std::invalid_argument("Invalid previous-map grouping");
     for(int fn=0; fn<fnames.size() && rclcpp::ok(); fn++)
       ids_all.push_back(fn);
 
@@ -446,7 +382,6 @@ public:
     //     kf->x0 = multimap_scanPoses[tip]->at(kf->id)->x;
     // }
 
-    ResultOutput::instance().pub_global_path(multimap_scanPoses, pub_prev_path, ids_all);
     ResultOutput::instance().pub_globalmap(multimap_keyframes, ids_all, pub_pmap);
 
     printf("All the maps are loaded\n");
@@ -466,6 +401,7 @@ public:
   void align_gravity(vector<IMUST> &xs)
   {
     Eigen::Vector3d g0 = xs[0].g;
+    if(!(g0.norm()>0) || !g0.allFinite()) return;
     Eigen::Vector3d n0 = g0 / g0.norm();
     Eigen::Vector3d n1(0, 0, 1);
     if(n0[2] < 0)
@@ -647,6 +583,8 @@ public:
       LI_BA_OptimizerGravity opt_lsv;
       vector<double> resis;
       opt_lsv.damping_iter(x_buf, voxhess, imu_pre_buf, resis, hess, 3);
+      if(hess->size()==0 || resis.size()<2 || !std::isfinite(resis[0]) ||
+         !std::isfinite(resis[1]) || resis[0]==0) { converge_flag=0; break; }
       Eigen::Matrix3d nnt; nnt.setZero();
 
       printf("%d: %lf %lf %lf: %lf %lf\n", iterCnt, x_buf[0].g[0], x_buf[0].g[1], x_buf[0].g[2], x_buf[0].g.norm(), fabs(resis[0] - resis[1]) / resis[0]);
@@ -684,9 +622,11 @@ public:
       }
     }
 
+    min_eigen_value=min_eigen_value_orig;
+    plane_eigen_value_thre=eigen_value_array_orig;
     x_curr = x_buf[win_size - 1];
     double gnm = x_curr.g.norm();
-    if(is_degrade || gnm < 9.6 || gnm > 10.0)
+    if(!std::isfinite(gnm) || is_degrade || gnm < 9.6 || gnm > 10.0)
     {
       converge_flag = 0;
     }
@@ -734,7 +674,7 @@ public:
 class VOXEL_SLAM
 {
 public:
-  pcl::PointCloud<PointType> pcl_path;
+
   IMUST x_curr, extrin_para;
   IMUEKF odom_ekf;
   bool static_init=false, stationary_confirmed=false;
@@ -786,6 +726,8 @@ public:
   std::atomic<int> g_update{0};
   int thread_num = 5;
   int degrade_bound = 10;
+  vector<double> configured_plane_ratios;
+  double configured_min_eigen=0;
 
   vector<vector<ScanPose*>*> multimap_scanPoses;
   vector<vector<Keyframe*>*> multimap_keyframes;
@@ -795,7 +737,7 @@ public:
   vector<int> cnct_map;
   mutex mtx_keyframe;
   PGO_Edges gba_edges1, gba_edges2;
-  std::atomic<bool> is_finish{false};
+  std::atomic<bool> is_finish{false}, odometry_stopped{false};
 
   vector<string> sessionNames;
   string bagname, savepath;
@@ -824,6 +766,9 @@ public:
     get_param<vector<double>>(n, "General/extrinsic_rota", vecR, vector<double>());
     get_param<int>(n, "General/is_save_map", is_save_map, 0);
 
+    get_param<int>(n,"General/reject_tag_mask",feat.reject_tag_mask,0);
+    get_param<bool>(n,"Sync/verify_timebase",feat.verify_timebase,true);
+    if(feat.reject_tag_mask<0 || feat.reject_tag_mask>255) throw std::invalid_argument("Invalid Livox tag mask");
     get_param<double>(n,"Sync/max_imu_gap_s",max_imu_gap_s,0.02);
     get_param<double>(n,"Sync/max_scan_s",max_scan_s,0.11);
     if(vecT.size()!=3 || vecR.size()!=9 || feat.point_filter_num<=0 || !(feat.blind>=0) ||
@@ -894,6 +839,11 @@ public:
        !(extrin_para.R.transpose()*extrin_para.R).isApprox(Eigen::Matrix3d::Identity(),1e-6) ||
        std::abs(extrin_para.R.determinant()-1)>1e-6)
       throw std::invalid_argument("LiDAR-to-IMU extrinsic must be a rigid transform");
+    navigation.configure(n,extrin_para);
+    get_param<bool>(n,"Performance/enabled",review::perf.enabled,false);
+    get_param<double>(n,"Performance/interval_s",review::perf.interval,5.0);
+    if(!(review::perf.interval>0)) throw std::invalid_argument("Performance.interval_s must be positive");
+    review::perf.since=get_time_sec();
     min_point << 5, 5, 5, 5;
 
     get_param<int>(n, "LocalBA/win_size", win_size, 10);
@@ -902,19 +852,20 @@ public:
     get_param<double>(n, "LocalBA/cov_acc", cov_acc, 0.1);
     get_param<double>(n, "LocalBA/rdw_gyr", rand_walk_gyr, 1e-4);
     get_param<double>(n, "LocalBA/rdw_acc", rand_walk_acc, 1e-4);
-    get_param<int>(n, "LocalBA/min_ba_point", min_ba_point, 20);
     get_param<vector<double>>(n, "LocalBA/plane_eigen_value_thre", plane_eigen_value_thre, vector<double>({1, 1, 1, 1}));
     get_param<double>(n, "LocalBA/imu_coef", imu_coef, 1e-4);
     get_param<int>(n, "LocalBA/thread_num", thread_num, 5);
 
     if(win_size<3 || max_layer<0 || max_layer>3 || thread_num<1 ||
        plane_eigen_value_thre.size()<=size_t(max_layer) || !(down_size>0 && voxel_size>0) ||
-       !(imu_coef>0) || min_ba_point<1 || degrade_bound<0 ||
+       !(imu_coef>0) || degrade_bound<0 ||
        !std::all_of(plane_eigen_value_thre.begin(),plane_eigen_value_thre.end(),[](double v){return v>0;}))
       throw std::invalid_argument("Invalid window, noise weight, voxel or layer configuration");
     for(double &iter: plane_eigen_value_thre) iter = 1.0 / iter;
     // for(double &iter: plane_eigen_value_thre) iter = 1.0 / iter;
 
+    configured_plane_ratios=plane_eigen_value_thre;
+    configured_min_eigen=min_eigen_value;
     noiseMeas.setZero(); noiseWalk.setZero();
     noiseMeas.diagonal() << cov_gyr, cov_gyr, cov_gyr,
                             cov_acc, cov_acc, cov_acc;
@@ -1193,30 +1144,12 @@ public:
       delete iter->second; iter->second = nullptr;
     }
     surf_map.clear(); surf_map_slide.clear();
-    surf_map = map_loop;
-    map_loop.clear();
+    surf_map.swap(map_loop);
 
     printf("scanPoses: %zu %zu %zu %d %d %zu\n", scanPoses->size(), buf_lba2loop.size(), x_buf.size(), win_base, win_count, sws[0].size());
-    int blsize = scanPoses->size();
-    PointType ap = pcl_path[0];
-    pcl_path.clear();
 
-    for(int i=0; i<blsize; i++)
-    {
-      ap.x = scanPoses->at(i)->x.p[0];
-      ap.y = scanPoses->at(i)->x.p[1];
-      ap.z = scanPoses->at(i)->x.p[2];
-      pcl_path.push_back(ap);
-    }
-
-    for(ScanPose *bl: buf_lba2loop)
-    {
-      bl->update(dx);
-      ap.x = bl->x.p[0];
-      ap.y = bl->x.p[1];
-      ap.z = bl->x.p[2];
-      pcl_path.push_back(ap);
-    }
+    navigation.closure(dx);
+    for(ScanPose *bl: buf_lba2loop) bl->update(dx);
 
     for(int i=0; i<win_count; i++)
     {
@@ -1226,12 +1159,7 @@ public:
       x.R = dx.R * x.R;
       if(g_update == 1)
         x.g = dx.R * x.g;
-      // PointType ap;
-      ap.x = x.p[0]; ap.y = x.p[1]; ap.z = x.p[2];
-      pcl_path.push_back(ap);
     }
-
-    pub_pl_func(pcl_path, pub_curr_path);
 
     x_curr.R = x_buf[win_count-1].R;
     x_curr.p = x_buf[win_count-1].p;
@@ -1394,9 +1322,13 @@ public:
     static vector<double> beg_times;
     static vector<deque<sensor_msgs::msg::Imu::SharedPtr>> vec_imus;
 
-    pcl::PointCloud<PointType>::Ptr orig(new pcl::PointCloud<PointType>(*pcl_curr));
-    if(odom_ekf.process(x_curr, *pcl_curr, imus) == 0)
+    pcl::PointCloud<PointType>::Ptr orig;
+    if(odom_ekf.init_flag) orig.reset(new pcl::PointCloud<PointType>(*pcl_curr));
+    if(odom_ekf.process(x_curr, *pcl_curr, imus) == 0) {
+      if(odom_ekf.init_flag && !(x_curr.g.norm()>0))
+        latch_failure("invalid_gravity");
       return 0;
+    }
 
     if(!valid_state(x_curr)) { latch_failure("invalid_initial_propagation"); return 0; }
     if(win_count == 0)
@@ -1415,7 +1347,7 @@ public:
     win_count++;
     x_buf.push_back(x_curr);
     pvec_buf.push_back(pptr);
-    ResultOutput::instance().pub_localtraj(pwld, 0, x_curr, sessionNames.size()-1, pcl_path);
+    // Do not export tentative initialization poses as odometry.
 
     if(win_count > 1)
     {
@@ -1474,8 +1406,7 @@ public:
 
     for(int i=0; i<win_size; i++)
       mp[i] = i;
-    win_base = 0; win_count = 0; pcl_path.clear();
-    pub_pl_func(pcl_path, pub_cmap);
+    win_base = 0; win_count = 0; navigation.reset();
     report_status("reset",true);
     if(static_init) latch_failure("renew_stationary_confirmation");
     RCLCPP_WARN(g_node->get_logger(), "Reset");
@@ -1499,8 +1430,8 @@ public:
     // }
     // return;
 
-    int thd_num = thread_num;
-    if(feat_map.size()<size_t(thd_num)) return;
+    if(feat_map.empty()) return;
+    int thd_num = std::min<int>(thread_num,feat_map.size());
     vector<vector<OctoTree*>*> octs;
     for(int i=0; i<thd_num; i++)
       octs.push_back(new vector<OctoTree*>());
@@ -1518,7 +1449,7 @@ public:
         cnt++;
     }
 
-    auto margi_func = [](int win_cnt, vector<OctoTree*> *oct, vector<IMUST> xxs, LidarFactor &voxhess)
+    auto margi_func = [](int win_cnt, vector<OctoTree*> *oct, vector<IMUST> &xxs, LidarFactor &voxhess)
     {
       for(OctoTree *oc: *oct)
       {
@@ -1528,7 +1459,7 @@ public:
 
     for(int i=1; i<thd_num; i++)
     {
-      mthreads[i] = new thread(margi_func, win_count, octs[i], xs, ref(voxopt));
+      mthreads[i] = new thread(margi_func, win_count, octs[i], ref(xs), ref(voxopt));
     }
 
     for(int i=0; i<thd_num; i++)
@@ -1569,7 +1500,8 @@ public:
     //   iter->second->tras_opt(voxopt);
     // }
 
-    int thd_num = thread_num;
+    if(feat_map.empty()) return;
+    int thd_num = std::min<int>(thread_num,feat_map.size());
     vector<vector<OctoTree*>> octss(thd_num);
     int g_size = feat_map.size();
     if(g_size < thd_num) return;
@@ -1583,7 +1515,7 @@ public:
         cnt++;
     }
 
-    auto recut_func = [](int win_count, vector<OctoTree*> &oct, vector<IMUST> xxs, vector<SlideWindow*> &sw)
+    auto recut_func = [](int win_count, vector<OctoTree*> &oct, vector<IMUST> &xxs, vector<SlideWindow*> &sw)
     {
       for(OctoTree *oc: oct)
         oc->recut(win_count, xxs, sw);
@@ -1591,7 +1523,7 @@ public:
 
     for(int i=1; i<thd_num; i++)
     {
-      mthreads[i] = new thread(recut_func, win_count, ref(octss[i]), xs, ref(sws[i]));
+      mthreads[i] = new thread(recut_func, win_count, ref(octss[i]), ref(xs), ref(sws[i]));
     }
 
     for(int i=0; i<thd_num; i++)
@@ -1643,7 +1575,7 @@ public:
       if(!sessions_ready || reset_flag) {
         std::this_thread::sleep_for(std::chrono::milliseconds(2)); continue;
       }
-      if(loop_detect == 1)
+      if(loop_detect == 1 && win_count>0)
       {
         loop_update(); last_pos = x_curr.p; jour = 0;
       }
@@ -1655,6 +1587,7 @@ public:
       }
 
       deque<sensor_msgs::msg::Imu::SharedPtr> imus;
+      const double sync_start=review::perf.enabled ? get_time_sec() : 0;
       if(!sync_packages(pcl_curr, imus, odom_ekf))
       {
         if(octos_release.size() != 0)
@@ -1707,17 +1640,12 @@ public:
         continue;
       }
 
-      static int first_flag = 1;
-      if (first_flag)
-      {
-        pcl::PointCloud<PointType> pl;
-        pub_pl_func(pl, pub_pmap);
-        pub_pl_func(pl, pub_prev_path);
-        first_flag = 0;
-      }
-
+      using T=review::Timings;
+      review::perf.elapsed(T::Sync,sync_start);
+      review::perf.add(T::Backlog,backlog-1);
+      const bool was_initializing=motion_init_flag;
       double t0 = get_time_sec();
-      double t1=0, t2=0, t3=0, t4=0, t5=0, t6=0, t7=0, t8=0;
+      double t1=0, t2=0, t3=0, t4=0, t5=0, t6=0;
 
       if(motion_init_flag)
       {
@@ -1742,6 +1670,8 @@ public:
         if(odom_ekf.process(x_curr, *pcl_curr, imus) == 0)
           continue;
 
+        const double imu_end=get_time_sec();
+        review::perf.add(T::Imu,1000*(imu_end-t0));
         pcl::PointCloud<PointType> pl_down = *pcl_curr;
         down_sampling_voxel(pl_down, down_size);
 
@@ -1755,7 +1685,15 @@ public:
         var_init(extrin_para, pl_down, pptr, dept_err, beam_err);
 
         if(!valid_state(x_curr)) { latch_failure("propagation_state"); continue; }
+        const double lio_start=get_time_sec();
+        review::perf.add(T::Preprocess,1000*(lio_start-imu_end));
         bool geometry_ok=lio_state_estimation(pptr);
+        review::perf.elapsed(T::Lio,lio_start);
+        if(navigation.debug) {
+          RCLCPP_INFO_THROTTLE(g_node->get_logger(),*g_node->get_clock(),1000,
+            "scan %.6f matches=%d normal_eigen=[%.3f %.3f %.3f] degraded=%d",
+            x_curr.t,matched,normal_eigenvalues[0],normal_eigenvalues[1],normal_eigenvalues[2],int(!geometry_ok));
+        }
         if(!valid_state(x_curr) || !normal_eigenvalues.allFinite()) { latch_failure("invalid_lio"); continue; }
         if(geometry_ok)
         {
@@ -1767,7 +1705,7 @@ public:
         report_status(geometry_ok ? "tracking" : "degraded");
         pwld.clear();
         pvec_update(pptr, x_curr, pwld);
-        ResultOutput::instance().pub_localtraj(pwld, jour, x_curr, sessionNames.size()-1, pcl_path);
+        ResultOutput::instance().pub_localtraj(pwld,x_curr);
 
         t1 = get_time_sec();
 
@@ -1828,7 +1766,7 @@ public:
           opt_lsv.damping_iter(x_buf, voxhess, imu_pre_buf, &hess);
         }
 
-        if(!hess.allFinite() || !std::all_of(x_buf.begin(),x_buf.end(),[this](const IMUST &x){return valid_state(x);})) {
+        if(hess.rows()<2*DIM || hess.cols()<2*DIM || !hess.allFinite() || !std::all_of(x_buf.begin(),x_buf.end(),[this](const IMUST &x){return valid_state(x);})) {
           latch_failure("invalid_local_ba"); continue;
         }
         if((hess.block<6,6>(0,DIM).diagonal().array()==0.0).any()) {
@@ -1845,10 +1783,12 @@ public:
         x_curr.p = x_buf[win_count-1].p;
         t5 = get_time_sec();
 
-        ResultOutput::instance().pub_localmap(mgsize, sessionNames.size()-1, pvec_buf, x_buf, pcl_path, win_base, win_count);
+        ResultOutput::instance().pub_localmap(mgsize, sessionNames.size()-1, pvec_buf, x_buf);
 
         multi_margi(surf_map_slide, jour, win_count, x_buf, voxhess, sws[0]);
         t6 = get_time_sec();
+        review::perf.add(T::LocalBA,1000*(t5-t4));
+        if(!was_initializing) review::perf.add(T::Map,1000*((t3-t1)+(t6-t5)));
 
         if((win_base + win_count) % 10 == 0)
         {
@@ -1893,11 +1833,9 @@ public:
         win_base += mgsize; win_count -= mgsize;
       }
 
-      double t_end = get_time_sec();
-
-      // printf("%d: %.4lf: %.4lf %.4lf %.4lf %.4lf %.4lf %.2lfGb %.1lf\n", win_base+win_count, t_end-t0, t1-t0, t2-t1, t3-t2, t5-t4, t6-t5, mem, jour);
-
-      // printf("%d: %lf %lf %lf\n", win_base + win_count, x_curr.p[0], x_curr.p[1], x_curr.p[2]);
+      if(!was_initializing) review::perf.elapsed(T::Frame,sync_start);
+      const auto stats=review::perf.report();
+      if(!stats.empty()) RCLCPP_INFO(g_node->get_logger(),"%s",stats.c_str());
     }
 
     vector<OctoTree *> octos;
@@ -2042,6 +1980,14 @@ public:
       if(reset_flag == 1)
       {
         std::unique_lock<std::mutex> reset_guard(mtx_keyframe);
+        // A closure computed for the previous session cannot transform the new window.
+        if(loop_detect) {
+          vector<OctoTree*> stale;
+          for(auto &entry:map_loop) { entry.second->tras_ptr(stale); delete entry.second; }
+          for(auto *node:stale) delete node;
+          map_loop.clear(); loop_detect=0;
+        }
+        history_kfsize=0; g_update=0;
         scanPoses->insert(scanPoses->end(), buf_lba2loop_tem.begin(), buf_lba2loop_tem.end());
         for(ScanPose *bl: buf_lba2loop_tem) bl->pvec = nullptr;
         buf_lba2loop_tem.clear();
@@ -2064,7 +2010,6 @@ public:
         if(is_save_map && !std::filesystem::create_directories(savepath+bagname))
           throw std::runtime_error("Map session already exists after reset");
 
-        ResultOutput::instance().pub_global_path(multimap_scanPoses, pub_prev_path, ids);
         ResultOutput::instance().pub_globalmap(multimap_keyframes, ids, pub_pmap);
 
         reset_guard.unlock();
@@ -2095,6 +2040,7 @@ public:
       mtx_loop.unlock();
       if(bl_head == nullptr) continue;
 
+      review::StageTimer loop_timer(review::Timings::Loop);
       int cur_id = std_managers.size() - 1;
       scanPoses->push_back(bl_head);
       bl_local.push_back(bl_head);
@@ -2260,7 +2206,6 @@ public:
 
             // if(isPush)
             // {
-            //   icp_check(*(smp->plptr), *(std_managers[id]->plane_cloud_vec_[search_result.first]), pub_test, pub_init, loop_transform, multimap_scanPoses[id]->at(ord_bl)->x);
             // }
 
           }
@@ -2358,7 +2303,6 @@ public:
         keyframe_guard.unlock();
 
         vector<int> ids2 = ids; ids2.pop_back();
-        ResultOutput::instance().pub_global_path(multimap_scanPoses, pub_prev_path, ids2);
         ResultOutput::instance().pub_globalmap(multimap_keyframes, ids2, pub_pmap);
         ids2.clear(); ids2.push_back(ids.back());
         ResultOutput::instance().pub_globalmap(multimap_keyframes, ids2, pub_cmap);
@@ -2376,6 +2320,8 @@ public:
       if(keyframes->empty())
       {
         std::lock_guard<std::mutex> end_guard(mtx_keyframe);
+        for(auto *bl:*scanPoses) delete bl;
+        delete scanPoses; delete keyframes;
         sessionNames.pop_back();
         std_managers.pop_back();
         multimap_scanPoses.pop_back();
@@ -2405,6 +2351,7 @@ public:
     }
 
     loop_done=true;
+    while(!odometry_stopped) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     while(!gba_stopped) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     for(int i=0; i<multimap_scanPoses.size(); i++)
     {
@@ -2432,8 +2379,6 @@ public:
     pcl::PointCloud<PointType> pl0;
     pub_pl_func(pl0, pub_pmap);
     pub_pl_func(pl0, pub_cmap);
-    pub_pl_func(pl0, pub_curr_path);
-    pub_pl_func(pl0, pub_prev_path);
     pub_pl_func(pl0, pub_scan);
 
     double t0 = get_time_sec();
@@ -2505,7 +2450,6 @@ public:
         smp->x0 = multimap_scanPoses[tip]->at(smp->id)->x;
     }
 
-    ResultOutput::instance().pub_global_path(multimap_scanPoses, pub_prev_path, ids);
     vector<int> ids2 = ids; ids2.pop_back();
     ResultOutput::instance().pub_globalmap(multimap_keyframes, ids2, pub_pmap);
     ids2.clear(); ids2.push_back(ids.back());
@@ -2515,6 +2459,7 @@ public:
   // The bottom up to add edge in HBA
   void HBA_add_edge(vector<IMUST> &p_xs, vector<Keyframe*> &p_smps, PGO_Edges &gba_edges, vector<int> &maps, int max_iter, int thread_num, pcl::PointCloud<PointType>::Ptr plptr = nullptr)
   {
+    review::StageTimer hba_timer(review::Timings::HBA);
     bool is_display = false;
     if(plptr == nullptr) is_display = true;
 
@@ -2568,8 +2513,8 @@ public:
         // }
 
         gba_voxel_size = voxel_size;
-        gba_eigen_value_array = plane_eigen_value_thre;
-        gba_min_eigen_value = min_eigen_value;
+        gba_eigen_value_array = configured_plane_ratios;
+        gba_min_eigen_value = configured_min_eigen;
       }
 
       unordered_map<VOXEL_LOC, OctreeGBA*> oct_map;
@@ -2587,6 +2532,11 @@ public:
       opt_lsv.thd_num = thread_num;
       vector<double> resis;
       bool is_converge = opt_lsv.damping_iter(xs, voxhess, &hess, resis, up, is_display);
+      if(hess.size()==0 || resis.size()<2 || !std::isfinite(resis[0]) ||
+         !std::isfinite(resis[1]) || resis[0]==0) {
+        RCLCPP_WARN(g_node->get_logger(),"No valid HBA solve for this batch");
+        hess.resize(0,0); break;
+      }
       if(is_display)
         printf("%lf\n", fabs(resis[0] - resis[1]) / resis[0]);
       if((fabs(resis[0] - resis[1]) / resis[0] < converge_thre && is_converge) || (iterCnt == max_iter-2 && converge_flag == 0))
@@ -2657,7 +2607,6 @@ public:
     else
     {
       // pcl::PointCloud<PointType> pl, path;
-      // pub_pl_func(pl, pub_test);
       // for(int i=0; i<wdsize; i++)
       // {
       //   PointType pt;
@@ -2674,13 +2623,11 @@ public:
 
       //     if(pl.size() > 1e7)
       //     {
-      //       pub_pl_func(pl, pub_test);
       //       pl.clear();
       //       std::this_thread::sleep_for(std::chrono::duration<double>(0.05));
       //     }
       //   }
       // }
-      // pub_pl_func(pl, pub_test);
       // return;
     }
 
@@ -2807,7 +2754,7 @@ public:
       }
 
     }
-
+    for(auto *smp:gba_submaps) delete smp;
   }
 
 };
@@ -2819,15 +2766,15 @@ int main(int argc, char **argv)
   g_tf_br = std::make_shared<tf2_ros::TransformBroadcaster>(g_node);
 
   auto qos = rclcpp::QoS(rclcpp::KeepLast(3));
-  pub_cmap      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_cmap", qos);
-  pub_pmap      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_pmap", qos);
-  pub_scan      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_scan", qos);
-  pub_init      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_init", qos);
-  pub_test      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_test", qos);
-  pub_curr_path = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_path", qos);
-  pub_prev_path = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_true", qos);
-
   VOXEL_SLAM vs(g_node);
+  if(navigation.increment || navigation.global_map)
+    pub_cmap=g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_cmap",qos);
+  if(navigation.global_map)
+    pub_pmap=g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_pmap",qos);
+  if(navigation.scan)
+    pub_scan=g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_scan",qos);
+  if(navigation.debug)
+    pub_init=g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_init",qos);
   mp = new int[vs.win_size];
   for(int i=0; i<vs.win_size; i++)
     mp[i] = i;
@@ -2847,6 +2794,7 @@ int main(int argc, char **argv)
     thread thread_loop(&VOXEL_SLAM::thd_loop_closure, &vs, g_node);
     thread thread_gba([&vs](){ vs.thd_globalmapping(g_node); vs.gba_stopped=true; });
     vs.thd_odometry_localmapping(g_node);
+    vs.odometry_stopped=true;
 
     thread_loop.join();
     vs.loop_done=true;
@@ -2857,14 +2805,20 @@ int main(int argc, char **argv)
     exec.remove_node(g_node);
 
   }
+  if(review::perf.enabled) std::cout<<review::perf.report(true)<<std::endl;
   sub_imu.reset(); sub_pcl.reset();
 #ifdef VOXELSLAM_WITH_LIVOX
   sub_pcl_livox.reset();
 #endif
   pub_scan.reset(); pub_cmap.reset(); pub_init.reset(); pub_pmap.reset();
-  pub_test.reset(); pub_prev_path.reset(); pub_curr_path.reset();
   pub_odom.reset(); pub_status.reset();
+  navigation=Navigation{};
   g_tf_br.reset(); g_node.reset();
+  for(auto *bl:vs.buf_lba2loop) delete bl;
+  for(auto *bl:vs.buf_lba2loop_tem) delete bl;
+  vector<OctoTree*> remaining;
+  for(auto &entry:vs.map_loop) { entry.second->tras_ptr(remaining); delete entry.second; }
+  for(auto *node:remaining) delete node;
   delete[] mp;
   if(rclcpp::ok()) rclcpp::shutdown();
   return 0;

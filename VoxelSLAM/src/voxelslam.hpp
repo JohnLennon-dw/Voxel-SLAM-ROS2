@@ -1,6 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <pcl/pcl_macros.h>
 #include "tools.hpp"
 #include "ekf_imu.hpp"
 #include "voxel_map.hpp"
@@ -38,7 +42,7 @@ using PubCloud = rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr;
 rclcpp::Node::SharedPtr g_node;
 std::shared_ptr<tf2_ros::TransformBroadcaster> g_tf_br;
 PubCloud pub_scan, pub_cmap, pub_init, pub_pmap;
-PubCloud pub_test, pub_prev_path, pub_curr_path;
+
 rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_odom;
 rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_imu;
 rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_pcl;
@@ -53,7 +57,7 @@ rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_pcl_livox
 bool correct_covariance=true;
 
 const std::string g_world_frame = "map";
-const std::string g_body_frame = "imu_link";
+
 rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_status;
 inline void report_status(const std::string &value, bool force = false)
 {
@@ -100,6 +104,8 @@ void get_param(const rclcpp::Node::SharedPtr &n, const std::string &name, T &val
   n->get_parameter(key, val);
 }
 
+#include "navigation.hpp"
+#include "timings.hpp"
 mutex mBuf;
 Features feat;
 deque<sensor_msgs::msg::Imu::SharedPtr> imu_buf;
@@ -134,6 +140,7 @@ void imu_handler(const sensor_msgs::msg::Imu::ConstSharedPtr &m)
 template<class T>
 void pcl_handler(T &msg)
 {
+  review::StageTimer timer(review::Timings::Intake);
   pcl::PointCloud<PointType>::Ptr cloud(new pcl::PointCloud<PointType>());
   const double start = feat.process(msg,*cloud);
   auto &points = cloud->points;

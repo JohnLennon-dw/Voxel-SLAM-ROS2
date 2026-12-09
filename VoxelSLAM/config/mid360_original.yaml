@@ -1,4 +1,5 @@
-# MID-360 nominal T_imu_lidar (metres, row-major). Keep SDK point transform at identity.
+# MID-360 nominal T_imu_lidar in metres. Sensor-frame points only.
+# Official estimator parameters, independent session name.
 /**:
   ros__parameters:
     finish: false
@@ -11,21 +12,13 @@
       lidar_type: 0
       blind: 0.5
       point_filter_num: 3
-      extrinsic_tran:
-      - -0.011
-      - -0.02329
-      - 0.04412
-      extrinsic_rota:
-      - 1.0
-      - 0.0
-      - 0.0
-      - 0.0
-      - 1.0
-      - 0.0
-      - 0.0
-      - 0.0
-      - 1.0
+      extrinsic_tran: [-0.011, -0.02329, 0.04412]
+      extrinsic_rota: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
       is_save_map: 0
+      accel_unit: g
+      static_init: false
+      stationary_confirmed: false
+      reject_tag_mask: 0
     Odometry:
       cov_gyr: 0.1
       cov_acc: 1.0
@@ -45,12 +38,7 @@
       cov_acc: 2.0
       rdw_gyr: 0.0001
       rdw_acc: 0.0001
-      min_ba_point: 1
-      plane_eigen_value_thre:
-      - 4.0
-      - 4.0
-      - 4.0
-      - 4.0
+      plane_eigen_value_thre: [4.0, 4.0, 4.0, 4.0]
       imu_coef: 0.0002
       thread_num: 5
     Loop:
@@ -65,12 +53,33 @@
     GBA:
       voxel_size: 2.0
       min_eigen_value: 0.01
-      eigen_value_array:
-      - 4.0
-      - 4.0
-      - 4.0
-      - 4.0
+      eigen_value_array: [4.0, 4.0, 4.0, 4.0]
       total_max_iter: 6
     Sync:
       max_imu_gap_s: 0.02
       max_scan_s: 0.11
+      verify_timebase: true
+    Model:
+      correct_covariance: true
+      single_deskew: true
+    Static:
+      mean_rate: 0.03
+      rate_std: 0.02
+      gravity_error: 0.3
+      accel_std: 0.2
+      samples: 100
+    Output:
+      use_base_link: false
+      static_tf: false
+      path_map: false
+      path_odom: false
+      path_limit: 300
+      path_stride: 5
+      path_hz: 1.0
+      global_map: false
+      scan: true
+      increment: true
+      debug: false
+    Performance:
+      enabled: false
+      interval_s: 5.0

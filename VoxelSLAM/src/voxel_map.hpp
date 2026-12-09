@@ -85,7 +85,6 @@ double min_eigen_value;
 int max_layer = 2;
 int max_points = 100;
 double voxel_size = 1.0;
-int min_ba_point = 20;
 vector<double> plane_eigen_value_thre;
 
 void Bf_var(const pointVar &pv, Eigen::Matrix<double, 9, 9> &bcov, const Eigen::Vector3d &vec)
@@ -401,7 +400,12 @@ public:
       JacT.head(6).setZero();
 
       D.diagonal() = Hess.diagonal();
-      dxi = (Hess + u*D).ldlt().solve(-JacT);
+      // Preserve the official damping and gauge. Do not invent a prior on singular DOFs.
+      Eigen::LDLT<Eigen::MatrixXd> solve(Hess + u*D);
+      if(solve.info()!=Eigen::Success || !solve.vectorD().allFinite() ||
+         (solve.vectorD().array()==0.0).any()) { hess->resize(0,0); return false; }
+      dxi=solve.solve(-JacT);
+      if(!dxi.allFinite()) { hess->resize(0,0); return false; }
 
       for(int j=0; j<win_size; j++)
       {
@@ -595,7 +599,12 @@ public:
       JacT.head(DIM).setZero();
 
       D.diagonal() = Hess.diagonal();
-      dxi = (Hess + u*D).ldlt().solve(-JacT);
+      // Preserve the official damping and gauge. Do not invent a prior on singular DOFs.
+      Eigen::LDLT<Eigen::MatrixXd> solve(Hess + u*D);
+      if(solve.info()!=Eigen::Success || !solve.vectorD().allFinite() ||
+         (solve.vectorD().array()==0.0).any()) { hess->resize(0,0); return; }
+      dxi=solve.solve(-JacT);
+      if(!dxi.allFinite()) { hess->resize(0,0); return; }
 
       for(int j=0; j<win_size; j++)
       {
@@ -809,7 +818,12 @@ public:
       // JacT.tail(3).setZero();
 
       D.diagonal() = Hess.diagonal();
-      dxi = (Hess + u*D).ldlt().solve(-JacT);
+      // Preserve the official damping and gauge. Do not invent a prior on singular DOFs.
+      Eigen::LDLT<Eigen::MatrixXd> solve(Hess + u*D);
+      if(solve.info()!=Eigen::Success || !solve.vectorD().allFinite() ||
+         (solve.vectorD().array()==0.0).any()) { hess->resize(0,0); return; }
+      dxi=solve.solve(-JacT);
+      if(!dxi.allFinite()) { hess->resize(0,0); return; }
 
       x_stats_temp[0].g += dxi.tail(3);
       for(int j=0; j<win_size; j++)
@@ -1340,6 +1354,10 @@ public:
     {
       if(plane.is_plane)
       {
+        // An unwritten plane is not a deterministic measurement.
+        if(!(plane.radius>0) || !std::isfinite(plane.radius) || !plane.normal.allFinite() ||
+           !plane.center.allFinite() || !plane.plane_var.allFinite() ||
+           plane.normal.isZero() || plane.plane_var.isZero(0)) return 0;
         float dis_to_plane = fabs(plane.normal.dot(wld - plane.center));
         float dis_to_center = (plane.center - wld).squaredNorm();
         float range_dis = (dis_to_center - dis_to_plane * dis_to_plane);
@@ -1349,6 +1367,7 @@ public:
           J_nq.block<1, 3>(0, 0) = wld - plane.center;
           J_nq.block<1, 3>(0, 3) = -plane.normal;
           double sigma_l = J_nq * plane.plane_var * J_nq.transpose();
+          if(!std::isfinite(sigma_l) || sigma_l<0) return 0;
           sigma_l += plane.normal.transpose() * var_wld * plane.normal;
           if(dis_to_plane < 3 * sqrt(sigma_l))
           {
@@ -1429,7 +1448,6 @@ public:
 
       if(plane.is_plane)
       {
-        // if(pcr_add.N-pcr_fix.N < min_ba_point) return;
         // if(eig_value[0]/eig_value[1] > 0.1)
         //   return;
 
@@ -1593,9 +1611,9 @@ void cut_voxel_multi(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVecPtr pvec
   for(auto iter=map_pvec.begin(); iter!=map_pvec.end(); iter++)
     octs.push_back(&(*iter));
 
-  int thd_num = sws.size();
   int g_size = octs.size();
-  if(g_size < thd_num) return;
+  if(!g_size) return;
+  int thd_num = std::min<int>(sws.size(),g_size);
   vector<thread*> mthreads(thd_num);
   double part = 1.0 * g_size / thd_num;
 
@@ -1691,7 +1709,7 @@ int match(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, Eigen::Vector3d &wld, P
     // iter->second->match_end(pv, pla, max_prob);
     if(flag && pla==nullptr)
     {
-      printf("pla null max_prob: %lf %ld %ld %ld\n", max_prob, iter->first.x, iter->first.y, iter->first.z);
+      std::cerr<<"pla null max_prob: "<<max_prob<<" "<<iter->first.x<<" "<<iter->first.y<<" "<<iter->first.z<<std::endl;
     }
   }
 
