@@ -69,6 +69,7 @@ void read_parameters(ConfigSetting &config_setting, int isHighFly)
 
 double binary_similarity(const BinaryDescriptor &b1,
                          const BinaryDescriptor &b2) {
+  if (b1.occupy_array_.size() != b2.occupy_array_.size() || b1.summary_ + b2.summary_ == 0) return 0.0;
   double dis = 0;
   for (size_t i = 0; i < b1.occupy_array_.size(); i++) {
     // to be debug hanming distance
@@ -157,6 +158,13 @@ void STDescManager::GenerateSTDescs(
     pcl::PointCloud<pcl::PointXYZI>::Ptr &input_cloud,
     std::vector<STD> &stds_vec, int id) 
 { // step1, voxelization and plane dection
+  if (!input_cloud || input_cloud->empty()) {
+    stds_vec.clear();
+    pcl::PointCloud<pcl::PointXYZINormal>::Ptr empty_plane(new pcl::PointCloud<pcl::PointXYZINormal>);
+    empty_plane->header.seq = id;
+    plane_cloud_vec_.push_back(empty_plane);
+    return;
+  }
   std::unordered_map<BTCVOXEL_LOC, BTCOctoTree *> voxel_map;
   init_voxel_map(input_cloud, voxel_map);
   pcl::PointCloud<pcl::PointXYZINormal>::Ptr plane_cloud(
@@ -207,7 +215,7 @@ void STDescManager::SearchLoop(
     std::pair<Eigen::Vector3d, Eigen::Matrix3d> &loop_transform,
     std::vector<std::pair<STD, STD>> &loop_std_pair, pcl::PointCloud<pcl::PointXYZINormal>::Ptr pl_cur) 
 {
-  if (stds_vec.size() == 0) {
+  if (stds_vec.empty() || plane_cloud_vec_.empty() || data_base_.empty() || !pl_cur || pl_cur->empty()) {
     // ROS_ERROR_STREAM("No STDescs!");
     loop_result = std::pair<int, double>(-1, 0);
     return;
@@ -662,15 +670,10 @@ void STDescManager::extract_binary(
     double z = input_cloud->points[i].z;
     double dis = fabs(x * A + y * B + z * C + D);
     pcl::PointXYZ pi;
-    if (dis < dis_threshold_min || dis > dis_threshold_max) {
-      continue;
-    } else {
-      if (dis > dis_threshold_min && dis <= dis_threshold_max) {
-        pi.x = x;
-        pi.y = y;
-        pi.z = z;
-      }
-    }
+    if (!std::isfinite(dis) || dis < dis_threshold_min || dis >= dis_threshold_max) continue;
+    pi.x = x;
+    pi.y = y;
+    pi.z = z;
     Eigen::Vector3d cur_project;
 
     cur_project[0] = (-A * (B * y + C * z + D) + x * (B * B + C * C)) /
@@ -778,7 +781,7 @@ void STDescManager::extract_binary(
         for (size_t j = 0; j < dis_container[x][y].size(); j++) {
           int cnt_index =
               (dis_container[x][y][j] - dis_threshold_min) / high_inc;
-          cnt_list[cnt_index]++;
+          if (cnt_index >= 0 && cnt_index < cut_num) cnt_list[cnt_index]++;
         }
         double segmnt_dis = 0;
         for (size_t i = 0; i < cut_num; i++) {
@@ -989,21 +992,23 @@ void STDescManager::generate_std(
     pi.z = var.location_[2];
     key_cloud.push_back(pi);
   }
+  if (key_cloud.size() < 3 || config_setting_.descriptor_near_num_ < 3) return;
   pcl::KdTreeFLANN<pcl::PointXYZ>::Ptr kd_tree(
       new pcl::KdTreeFLANN<pcl::PointXYZ>);
   kd_tree->setInputCloud(key_cloud.makeShared());
-  int K = config_setting_.descriptor_near_num_;
+  int K = std::min<size_t>(config_setting_.descriptor_near_num_, key_cloud.size());
   std::vector<int> pointIdxNKNSearch(K);
   std::vector<float> pointNKNSquaredDistance(K);
   for (size_t i = 0; i < key_cloud.size(); i++) 
   {
     pcl::PointXYZ searchPoint = key_cloud.points[i];
-    if (kd_tree->nearestKSearch(searchPoint, K, pointIdxNKNSearch,
-                                pointNKNSquaredDistance) > 0) 
+    const int found = kd_tree->nearestKSearch(searchPoint, K, pointIdxNKNSearch,
+                                             pointNKNSquaredDistance);
+    if (found >= 3)
     {
-      for (int m = 1; m < K - 1; m++) 
+      for (int m = 1; m < found - 1; m++)
       {
-        for (int n = m + 1; n < K; n++) 
+        for (int n = m + 1; n < found; n++) 
         {
           pcl::PointXYZ p1 = searchPoint;
           pcl::PointXYZ p2 = key_cloud.points[pointIdxNKNSearch[m]];
@@ -1063,7 +1068,6 @@ void STDescManager::generate_std(
           d_p.z = c * 1000;
           BTCVOXEL_LOC position((int64_t)d_p.x, (int64_t)d_p.y, (int64_t)d_p.z);
           auto iter = feat_map.find(position);
-          Eigen::Vector3d normal_1, normal_2, normal_3;
           BinaryDescriptor binary_A;
           BinaryDescriptor binary_B;
           BinaryDescriptor binary_C;
@@ -1104,9 +1108,8 @@ void STDescManager::generate_std(
             single_descriptor.binary_C_ = binary_C;
             single_descriptor.center_ = (A + B + C) / 3;
             single_descriptor.triangle_ << scale * a, scale * b, scale * c;
-            single_descriptor.angle_[0] = fabs(5 * normal_1.dot(normal_2));
-            single_descriptor.angle_[1] = fabs(5 * normal_1.dot(normal_3));
-            single_descriptor.angle_[2] = fabs(5 * normal_3.dot(normal_2));
+            // Unused legacy field: no measured normals are available here.
+            single_descriptor.angle_.setZero();
             // single_descriptor.angle << 0, 0, 0;
             single_descriptor.frame_number_ = frame_id;
             // single_descriptor.score_frame_.push_back(frame_number);
@@ -1129,6 +1132,7 @@ void STDescManager::candidate_selector(
     std::vector<STD> &current_STD_list,
     std::vector<STDMatchList> &candidate_matcher_vec) 
 {
+  if (plane_cloud_vec_.empty() || data_base_.empty()) return;
   std::vector<double> match_array(plane_cloud_vec_.size(), 0);
   std::vector<int> match_list_index;
   std::vector<Eigen::Vector3i> voxel_round;
@@ -1181,6 +1185,7 @@ void STDescManager::candidate_selector(
           bool is_push_position = false;
           for (size_t j = 0; j < iter->second.size(); j++) 
           {
+            if (iter->second[j].frame_number_ < 0 || size_t(iter->second[j].frame_number_) >= match_array.size()) continue;
             if ((descriptor.frame_number_ -
                   iter->second[j].frame_number_) >
                 config_setting_.skip_near_num_) 
@@ -1406,8 +1411,8 @@ void STDescManager::triangle_solver(std::pair<STD, STD> &std_pair,
   ref.col(1) = std_pair.second.binary_B_.location_ - std_pair.second.center_;
   ref.col(2) = std_pair.second.binary_C_.location_ - std_pair.second.center_;
   Eigen::Matrix3d covariance = src * ref.transpose();
-  Eigen::JacobiSVD<Eigen::Matrix3d> svd(covariance, Eigen::ComputeThinU |
-                                                        Eigen::ComputeThinV);
+  Eigen::JacobiSVD<Eigen::Matrix3d> svd(covariance, Eigen::ComputeFullU |
+                                                        Eigen::ComputeFullV);
   Eigen::Matrix3d V = svd.matrixV();
   Eigen::Matrix3d U = svd.matrixU();
   rot = V * U.transpose();
@@ -1423,6 +1428,7 @@ double STDescManager::plane_geometric_verify(
     const pcl::PointCloud<pcl::PointXYZINormal>::Ptr &source_cloud,
     const pcl::PointCloud<pcl::PointXYZINormal>::Ptr &target_cloud,
     const std::pair<Eigen::Vector3d, Eigen::Matrix3d> &transform) {
+  if (!source_cloud || !target_cloud || source_cloud->empty() || target_cloud->empty()) return 0.0;
   Eigen::Vector3d t = transform.first;
   Eigen::Matrix3d rot = transform.second;
   pcl::KdTreeFLANN<pcl::PointXYZ>::Ptr kd_tree(
