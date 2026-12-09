@@ -192,6 +192,10 @@ void STDescManager::GenerateSTDescs(
   }
   std::vector<BinaryDescriptor> binary_list;
   binary_extractor(merge_plane_list, input_cloud, binary_list);
+  // Both lists hold allocated temporary planes; merge_plane can borrow entries.
+  for (BTCPlane *p : merge_plane_list)
+    if (std::find(proj_plane_list.begin(), proj_plane_list.end(), p) == proj_plane_list.end()) delete p;
+  for (BTCPlane *p : proj_plane_list) delete p;
   // history_binary_list_.push_back(binary_list);
   // corner_cloud_vec_.push_back(corner_points);
   // std::cout << "[Description] corners size:" << binary_list.size() << std::endl;
@@ -355,6 +359,7 @@ void STDescManager::get_project_plane(
       origin_list.push_back(iter->second->plane_ptr_);
     }
   }
+  if (origin_list.empty()) return;
   for (size_t i = 0; i < origin_list.size(); i++)
     origin_list[i]->id_ = 0;
   int current_id = 1;
@@ -460,6 +465,8 @@ void STDescManager::get_project_plane(
     if (is_merge) {
       merge_flag.push_back(merge_plane->id_);
       merge_list.push_back(merge_plane);
+    } else {
+      delete merge_plane;
     }
   }
   project_plane_list = merge_list;
@@ -471,6 +478,7 @@ void STDescManager::merge_plane(std::vector<BTCPlane *> &origin_list,
     merge_plane_list = origin_list;
     return;
   }
+  if (origin_list.empty()) return;
   for (size_t i = 0; i < origin_list.size(); i++)
     origin_list[i]->id_ = 0;
   int current_id = 1;
@@ -572,6 +580,8 @@ void STDescManager::merge_plane(std::vector<BTCPlane *> &origin_list,
     if (is_merge) {
       merge_flag.push_back(merge_plane->id_);
       merge_plane_list.push_back(merge_plane);
+    } else {
+      delete merge_plane;
     }
   }
 }
@@ -630,6 +640,13 @@ void STDescManager::extract_binary(
   double dis_threshold_min = config_setting_.proj_dis_min_;
   double dis_threshold_max = config_setting_.proj_dis_max_;
   double high_inc = config_setting_.proj_image_high_inc_;
+  if (!project_center.allFinite() || !project_normal.allFinite() || !(project_normal.squaredNorm() > 0) ||
+      !std::isfinite(resolution) || !std::isfinite(high_inc) || !(resolution > 0 && high_inc > 0) ||
+      !std::isfinite(dis_threshold_min) || !std::isfinite(dis_threshold_max) || !(dis_threshold_max > dis_threshold_min)) return;
+  const double bin_count = (dis_threshold_max - dis_threshold_min) / high_inc;
+  // Retain the original truncation/descriptor length for valid configurations.
+  if (!(bin_count >= 1 && bin_count <= 255) || (config_setting_.touch_filter_enable_ && bin_count < 4)) return;
+  const int cut_num = static_cast<int>(bin_count);
   bool line_filter_enable = config_setting_.line_filter_enable_;
   double A = project_normal[0];
   double B = project_normal[1];
@@ -770,7 +787,6 @@ void STDescManager::extract_binary(
     for (int y = 0; y < y_axis_len; y++) {
       // calc segment dis array
       if (img_count[x][y] > 0) {
-        int cut_num = (dis_threshold_max - dis_threshold_min) / high_inc;
         std::vector<bool> occup_list;
         std::vector<double> cnt_list;
         BinaryDescriptor single_binary;
@@ -821,7 +837,7 @@ void STDescManager::extract_binary(
           }
         }
       }
-      if (max_dis >= binary_min_dis) {
+      if (max_dis_x_index >= 0 && max_dis_y_index >= 0 && max_dis >= binary_min_dis) {
         bool is_touch = true;
         if (config_setting_.touch_filter_enable_) {
           is_touch = binary_container[max_dis_x_index][max_dis_y_index]
