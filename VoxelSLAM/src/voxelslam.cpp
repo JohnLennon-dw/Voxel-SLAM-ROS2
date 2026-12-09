@@ -110,7 +110,8 @@ public:
       pl_save.push_back(ap);
     }
     string pcdname = savename + "/" + to_string(count) + ".pcd";
-    pcl::io::savePCDFileBinary(pcdname, pl_save);
+    if(pcl::io::savePCDFileBinary(pcdname, pl_save)!=0)
+      RCLCPP_ERROR(g_node->get_logger(),"Failed to write PCD: %s",pcdname.c_str());
   }
 
   void save_pose(vector<ScanPose*> &bbuf, string &fname, string posename, string &savepath)
@@ -119,6 +120,7 @@ public:
     int topsize = bbuf.size();
 
     ofstream posfile(savepath + fname + posename);
+    if(!posfile) { RCLCPP_ERROR(g_node->get_logger(),"Cannot open pose file: %s",(savepath+fname+posename).c_str()); return; }
     for(int i=0; i<topsize; i++)
     {
       IMUST &xx = bbuf[i]->x;
@@ -134,6 +136,7 @@ public:
       posfile << endl;
     }
     posfile.close();
+    if(!posfile) RCLCPP_ERROR(g_node->get_logger(),"Failed to write pose file: %s",(savepath+fname+posename).c_str());
 
   }
 
@@ -155,6 +158,8 @@ public:
         while(ss >> str)
           sts.push_back(str);
 
+        if(sts.empty()) continue;
+        if(sts.size()!=11) throw std::runtime_error("Invalid edge.txt record: "+lineStr);
         int mp[2] = {-1, -1};
         for(int i=0; i<2; i++)
         for(int j=0; j<fnames.size(); j++)
@@ -171,6 +176,9 @@ public:
           Eigen::Vector3d v3;
           v3 << stod(sts[4]), stod(sts[5]), stod(sts[6]);
           Eigen::Quaterniond qq(stod(sts[10]), stod(sts[7]), stod(sts[8]), stod(sts[9]));
+          if(id1<0 || id2<0 || !v3.allFinite() || !qq.coeffs().allFinite() ||
+             std::abs(qq.norm()-1.0)>1e-4) throw std::runtime_error("Invalid saved graph edge");
+          qq.normalize();
           Eigen::Matrix3d rot(qq.matrix());
           if(mp[0] <= mp[1])
             edges.push(mp[0], mp[1], id1, id2, rot, v3, v6_init);
@@ -192,6 +200,7 @@ public:
     else // write
     {
       ofstream outfile(savepath + "edge.txt");
+      if(!outfile) { RCLCPP_ERROR(g_node->get_logger(),"Cannot open edge.txt for writing"); return; }
       for(string &str: seq_absent)
         outfile << str << endl;
 
@@ -210,6 +219,7 @@ public:
         }
       }
       outfile.close();
+      if(!outfile) RCLCPP_ERROR(g_node->get_logger(),"Failed to write edge.txt");
     }
 
   }
@@ -274,7 +284,8 @@ public:
         IMUST &xc = bl_tem->at(i)->x;
         string pcdname = fname + "/" + to_string(i) + ".pcd";
         pcl::PointCloud<pcl::PointXYZI>::Ptr pl_tem(new pcl::PointCloud<pcl::PointXYZI>());
-        pcl::io::loadPCDFile(pcdname, *pl_tem);
+        if(pcl::io::loadPCDFile(pcdname, *pl_tem)<0 || pl_tem->empty())
+          throw std::runtime_error("Missing or empty saved PCD: "+pcdname);
 
         xxbuf.push_back(xc);
         plbuf.push_back(pl_tem);
@@ -412,7 +423,7 @@ public:
     if(rnorm == 0.0) return;  // already aligned
     rotvec = rotvec / rnorm;
 
-    Eigen::AngleAxisd angaxis(asin(rnorm), rotvec);
+    Eigen::AngleAxisd angaxis(asin(std::min(1.0,rnorm)), rotvec);
     Eigen::Matrix3d rot = angaxis.matrix();
     g0 = rot * g0;
 
@@ -423,6 +434,12 @@ public:
       xs[i].R = rot * xs[i].R;
       xs[i].v = rot * xs[i].v;
       xs[i].g = g0;
+      if(correct_covariance) {
+        // Conditional on the estimated alignment transform being held fixed.
+        Eigen::Matrix<double,DIM,DIM> A=Eigen::Matrix<double,DIM,DIM>::Identity();
+        A.block<3,3>(3,3)=rot; A.block<3,3>(6,6)=rot;
+        xs[i].cov=(A*xs[i].cov*A.transpose()).eval();
+      }
     }
 
   }
@@ -725,6 +742,7 @@ public:
   std::atomic<int> reset_flag{0};
   std::atomic<int> g_update{0};
   int thread_num = 5;
+  int gba_thread_num = 5;
   int degrade_bound = 10;
   vector<double> configured_plane_ratios;
   double configured_min_eigen=0;
@@ -824,6 +842,11 @@ public:
     get_param<int>(n, "Odometry/point_notime", point_notime, 0);
     odom_ekf.point_notime = point_notime;
 
+    const auto positive_finite=[](double x){return std::isfinite(x) && x>0;};
+    for(double value : {cov_gyr,cov_acc,rand_walk_gyr,rand_walk_acc,down_size,dept_err,beam_err,voxel_size,min_eigen_value})
+      if(!positive_finite(value)) throw std::invalid_argument("Invalid odometry noise or geometry parameter");
+    if(!std::isfinite(feat.blind) || !std::isfinite(max_scan_s) || !std::isfinite(max_imu_gap_s))
+      throw std::invalid_argument("Invalid input limits");
     feat.blind = feat.blind * feat.blind;
     odom_ekf.cov_gyr << cov_gyr, cov_gyr, cov_gyr;
     odom_ekf.cov_acc << cov_acc, cov_acc, cov_acc;
@@ -855,17 +878,21 @@ public:
     get_param<vector<double>>(n, "LocalBA/plane_eigen_value_thre", plane_eigen_value_thre, vector<double>({1, 1, 1, 1}));
     get_param<double>(n, "LocalBA/imu_coef", imu_coef, 1e-4);
     get_param<int>(n, "LocalBA/thread_num", thread_num, 5);
+    get_param<int>(n, "GBA/thread_num", gba_thread_num, 5);
+    if(gba_thread_num<1) throw std::invalid_argument("GBA.thread_num must be positive");
 
     if(win_size<3 || max_layer<0 || max_layer>3 || thread_num<1 ||
        plane_eigen_value_thre.size()<=size_t(max_layer) || !(down_size>0 && voxel_size>0) ||
        !(imu_coef>0) || degrade_bound<0 ||
-       !std::all_of(plane_eigen_value_thre.begin(),plane_eigen_value_thre.end(),[](double v){return v>0;}))
+       !std::all_of(plane_eigen_value_thre.begin(),plane_eigen_value_thre.end(),[](double v){return std::isfinite(v) && v>0;}))
       throw std::invalid_argument("Invalid window, noise weight, voxel or layer configuration");
     for(double &iter: plane_eigen_value_thre) iter = 1.0 / iter;
     // for(double &iter: plane_eigen_value_thre) iter = 1.0 / iter;
 
     configured_plane_ratios=plane_eigen_value_thre;
     configured_min_eigen=min_eigen_value;
+    for(double value : {cov_gyr,cov_acc,rand_walk_gyr,rand_walk_acc,imu_coef})
+      if(!positive_finite(value)) throw std::invalid_argument("Invalid local BA noise or weight");
     noiseMeas.setZero(); noiseWalk.setZero();
     noiseMeas.diagonal() << cov_gyr, cov_gyr, cov_gyr,
                             cov_acc, cov_acc, cov_acc;
@@ -1769,12 +1796,13 @@ public:
         if(hess.rows()<2*DIM || hess.cols()<2*DIM || !hess.allFinite() || !std::all_of(x_buf.begin(),x_buf.end(),[this](const IMUST &x){return valid_state(x);})) {
           latch_failure("invalid_local_ba"); continue;
         }
-        if((hess.block<6,6>(0,DIM).diagonal().array()==0.0).any()) {
+        const Eigen::Matrix<double,6,1> edge_diagonal=hess.block<6,6>(0,DIM).diagonal();
+        const Eigen::Matrix<double,6,1> edge_variance=edge_diagonal.cwiseAbs().cwiseInverse();
+        if(!edge_variance.allFinite() || (edge_variance.array()<=0).any()) {
           latch_failure("undefined_graph_weight"); continue;
         }
         ScanPose *bl = new ScanPose(x_buf[0], pvec_buf[0]);
-        bl->v6 = hess.block<6, 6>(0, DIM).diagonal();
-        for(int i=0; i<6; i++) bl->v6[i] = 1.0 / fabs(bl->v6[i]);
+        bl->v6 = edge_variance;
         mtx_loop.lock();
         buf_lba2loop.push_back(bl);
         mtx_loop.unlock();
@@ -2565,7 +2593,7 @@ public:
       for(int k=0; k<6; k++)
       {
         double hc = fabs(hess(6*i+k, 6*j+k));
-        if(hc < 1e-6) // 1e-6
+        if(!std::isfinite(hc) || hc < 1e-6) // original threshold
         {
           isAdd = false; break;
         }
@@ -2639,7 +2667,10 @@ public:
     get_param<double>(n, "GBA/voxel_size", gba_voxel_size, 1.0);
     get_param<double>(n, "GBA/min_eigen_value", gba_min_eigen_value, 0.01);
     get_param<vector<double>>(n, "GBA/eigen_value_array", gba_eigen_value_array, vector<double>());
-    if(gba_eigen_value_array.size()<4 || !(gba_voxel_size>0)) throw std::invalid_argument("Invalid GBA configuration");
+    if(gba_eigen_value_array.size()<4 || !std::isfinite(gba_voxel_size) || !(gba_voxel_size>0) ||
+       !std::isfinite(gba_min_eigen_value) || !(gba_min_eigen_value>0) ||
+       !std::all_of(gba_eigen_value_array.begin(),gba_eigen_value_array.end(),[](double v){return std::isfinite(v) && v>0;}))
+      throw std::invalid_argument("Invalid GBA configuration");
     for(double &iter: gba_eigen_value_array) iter = 1.0 / iter;
     int total_max_iter = 1;
     get_param<int>(n, "GBA/total_max_iter", total_max_iter, 1);
@@ -2652,7 +2683,7 @@ public:
     int buf_base = 0;
     int wdsize = 10;
     int mgsize = 5;
-    int thread_num = 5;
+    const int thread_num = gba_thread_num;
 
     while(rclcpp::ok() && !loop_done)
     {
@@ -2712,7 +2743,8 @@ public:
 
       double tg1 = get_time_sec();
 
-      Keyframe *gba_smp = new Keyframe(smp_local[0]->x0);
+      // Use the state snapshot captured while table_guard was held.
+      Keyframe *gba_smp = new Keyframe(xs[0]);
       vector<int> mps{smp_mp};
       HBA_add_edge(xs, smp_local, gba_edges1, mps, 1, 2, gba_smp->plptr);
       gba_smp->id = smp_local[0]->id;
