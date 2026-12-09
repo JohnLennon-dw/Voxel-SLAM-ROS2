@@ -736,6 +736,30 @@ public:
   pcl::PointCloud<PointType> pcl_path;
   IMUST x_curr, extrin_para;
   IMUEKF odom_ekf;
+  bool static_init=false, stationary_confirmed=false;
+  review::StaticLimits limits;
+  review::StationaryWindow stationary;
+  vector<pcl::PointCloud<PointType>::Ptr> stationary_clouds;
+  vector<deque<ImuPtr>> stationary_intervals;
+  vector<double> stationary_ends;
+  int matched=0;
+  Eigen::Vector3d normal_eigenvalues=Eigen::Vector3d::Zero();
+
+  void latch_failure(const string &reason) {
+    { std::lock_guard<std::mutex> guard(mBuf); input_fault=reason; }
+    report_status("fault:"+reason+":restart_required",true);
+  }
+  bool valid_state(const IMUST &x) {
+    if(!(std::isfinite(x.t) && review::rigid(x.R) && x.p.allFinite() && x.v.allFinite() &&
+         x.bg.allFinite() && x.ba.allFinite() && x.g.allFinite() && x.cov.allFinite())) return false;
+#ifndef NDEBUG
+    if(!x.cov.isApprox(x.cov.transpose(),1e-7)) return false;
+    Eigen::SelfAdjointEigenSolver<Eigen::Matrix<double,DIM,DIM>> es(x.cov,Eigen::EigenvaluesOnly);
+    if(es.info()!=Eigen::Success || es.eigenvalues().minCoeff() < -1e-10) return false;
+#endif
+    return true;
+  }
+
   unordered_map<VOXEL_LOC, OctoTree*> surf_map, surf_map_slide;
   double down_size;
 
@@ -822,7 +846,22 @@ public:
       sub_pcl = n->create_subscription<sensor_msgs::msg::PointCloud2>(
         lid_topic, rclcpp::QoS(rclcpp::KeepLast(10)),
         [](const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg){ pcl_handler(msg); });
-    odom_ekf.imu_topic = imu_topic;
+    string unit;
+    get_param<string>(n,"General/accel_unit",unit,"g");
+    if(unit!="g" && unit!="mps2") throw std::invalid_argument("Specify accel_unit g or mps2");
+    odom_ekf.scale_gravity=(unit=="g" ? G_m_s2 : 1.0);
+    get_param<bool>(n,"General/static_init",static_init,false);
+    get_param<bool>(n,"General/stationary_confirmed",stationary_confirmed,false);
+    get_param<double>(n,"Static/mean_rate",limits.mean_rate,0.03);
+    get_param<double>(n,"Static/rate_std",limits.rate_std,0.02);
+    get_param<double>(n,"Static/gravity_error",limits.gravity_error,0.30);
+    get_param<double>(n,"Static/accel_std",limits.accel_std,0.20);
+    get_param<int>(n,"Static/samples",limits.samples,100);
+    if(static_init && !stationary_confirmed)
+      throw std::invalid_argument("Static initialization requires external General.stationary_confirmed=true");
+    if(!(limits.mean_rate>0 && limits.rate_std>0 && limits.gravity_error>0 &&
+         limits.gravity_error<G_m_s2 && limits.accel_std>0 && limits.samples>=2))
+      throw std::invalid_argument("Invalid stationary-window limits");
 
     get_param<double>(n, "Odometry/cov_gyr", cov_gyr, 0.1);
     get_param<double>(n, "Odometry/cov_acc", cov_acc, 0.1);
@@ -991,6 +1030,7 @@ public:
     Eigen::Vector3d evalue = saes.eigenvalues();
     // printf("eva %d: %lf\n", match_num, evalue[0]);
 
+    matched=match_num; normal_eigenvalues=evalue;
     if(evalue[0] < 14)
       return false;
     else
@@ -1281,6 +1321,70 @@ public:
 
   }
 
+  // One externally confirmed stationary interval only. Do not infer rest
+  // from an inertial window alone or reuse confirmation after a reset.
+  int initialize_stationary(deque<ImuPtr> &imus,LidarFactor &voxhess,
+                            const pcl::PointCloud<PointType>::Ptr &cloud)
+  {
+    report_status("checking_stationary_window");
+    for(const auto &m:imus) {
+      const auto &a=m->linear_acceleration, &w=m->angular_velocity;
+      if(!stationary.add(toSec(m->header.stamp),Eigen::Vector3d(a.x,a.y,a.z)*odom_ekf.scale_gravity,
+                         Eigen::Vector3d(w.x,w.y,w.z),max_imu_gap_s)) {
+        latch_failure("invalid_stationary_interval"); return 0;
+      }
+    }
+    const double end=odom_ekf.pcl_end_time;
+    if(!stationary_ends.empty()) {
+      // Same endpoint convention as IMUEKF::motion_blur. Keep raw IMUs unchanged.
+      deque<ImuPtr> segment=imus;
+      segment.push_front(std::make_shared<sensor_msgs::msg::Imu>(*odom_ekf.last_imu));
+      segment.back()=std::make_shared<sensor_msgs::msg::Imu>(*imus.back());
+      fromSec(segment.front()->header.stamp,stationary_ends.back());
+      fromSec(segment.back()->header.stamp,end);
+      stationary_intervals.push_back(std::move(segment));
+    }
+    odom_ekf.last_imu=imus.back();
+    stationary_ends.push_back(end); stationary_clouds.push_back(cloud);
+    if(int(stationary_ends.size())<win_size) return 0;
+    if(!stationary.accepts(stationary_confirmed,limits,G_m_s2)) {
+      latch_failure("stationary_window_rejected"); return 0;
+    }
+    x_curr.setZero(); // retain official initial covariance and zero ba prior
+    x_curr.bg=stationary.gyro;
+    x_curr.g=Eigen::Vector3d(0,0,-G_m_s2);
+    x_curr.R=Eigen::Quaterniond::FromTwoVectors(stationary.accel,-x_curr.g).normalized().toRotationMatrix();
+    imupre_scale_gravity=odom_ekf.scale_gravity;
+    for(int i=0;i<win_size;++i) {
+      x_curr.t=stationary_ends[i];
+      x_buf.push_back(x_curr);
+      auto pl=*stationary_clouds[i];
+      down_sampling_close(pl,down_size);
+      if(pl.size()<1000) { pl=*stationary_clouds[i]; down_sampling_close(pl,down_size/2); }
+      PVecPtr pts(new PVec);
+      var_init(extrin_para,pl,pts,dept_err,beam_err);
+      PLV(3) world; world.reserve(pts->size());
+      pvec_update(pts,x_curr,world); pvec_buf.push_back(pts);
+      if(i>0) {
+        imu_pre_buf.push_back(new IMU_PRE(x_curr.bg,x_curr.ba));
+        imu_pre_buf.back()->push_imu(stationary_intervals[i-1]);
+      }
+      cut_voxel(surf_map,pts,i,surf_map_slide,win_size,world,sws[0]);
+    }
+    win_count=win_size;
+    voxhess.clear(); voxhess.win_size=win_size;
+    for(auto &cell:surf_map) {
+      cell.second->recut(win_count,x_buf,sws[0]);
+      cell.second->tras_opt(voxhess);
+    }
+    if(voxhess.plvec_voxels.size()<10) {
+      latch_failure("insufficient_startup_planes"); return 0;
+    }
+    odom_ekf.last_pcl_end_time=end; odom_ekf.init_flag=true;
+    stationary_intervals.clear(); stationary_clouds.clear(); stationary_ends.clear();
+    return 1;
+  }
+
   int initialization(deque<sensor_msgs::msg::Imu::SharedPtr> &imus, Eigen::MatrixXd &hess, LidarFactor &voxhess, PLV(3) &pwld, pcl::PointCloud<PointType>::Ptr pcl_curr)
   {
     static vector<pcl::PointCloud<PointType>::Ptr> pl_origs;
@@ -1291,6 +1395,7 @@ public:
     if(odom_ekf.process(x_curr, *pcl_curr, imus) == 0)
       return 0;
 
+    if(!valid_state(x_curr)) { latch_failure("invalid_initial_propagation"); return 0; }
     if(win_count == 0)
       imupre_scale_gravity = odom_ekf.scale_gravity;
 
@@ -1299,6 +1404,7 @@ public:
     down_sampling_voxel(*pcl_curr, downkd);
     var_init(extrin_para, *pcl_curr, pptr, dept_err, beam_err);
     lio_state_estimation_kdtree(pptr);
+    if(!valid_state(x_curr)) { latch_failure("invalid_initial_alignment"); return 0; }
 
     pwld.clear();
     pvec_update(pptr, x_curr, pwld);
@@ -1352,7 +1458,7 @@ public:
     surf_map.clear(); surf_map_slide.clear();
 
     x_curr.setZero();
-    x_curr.p = Eigen::Vector3d(0, 0, 30);
+    x_curr.p = Eigen::Vector3d(0, 0, 30); // official session-origin convention
     odom_ekf.mean_acc.setZero();
     odom_ekf.init_num = 0;
     odom_ekf.IMU_init(imus);
@@ -1368,6 +1474,7 @@ public:
     win_base = 0; win_count = 0; pcl_path.clear();
     pub_pl_func(pcl_path, pub_cmap);
     report_status("reset",true);
+    if(static_init) latch_failure("renew_stationary_confirmation");
     RCLCPP_WARN(g_node->get_logger(), "Reset");
   }
 
@@ -1611,8 +1718,9 @@ public:
 
       if(motion_init_flag)
       {
-        report_status("initializing");
-        int init = initialization(imus, hess, voxhess, pwld, pcl_curr);
+        if(!static_init) report_status("initializing");
+        int init = static_init ? initialize_stationary(imus,voxhess,pcl_curr)
+                               : initialization(imus,hess,voxhess,pwld,pcl_curr);
 
         if(init == 1)
         {
@@ -1643,14 +1751,17 @@ public:
         PVecPtr pptr(new PVec);
         var_init(extrin_para, pl_down, pptr, dept_err, beam_err);
 
-        if(lio_state_estimation(pptr))
+        if(!valid_state(x_curr)) { latch_failure("propagation_state"); continue; }
+        bool geometry_ok=lio_state_estimation(pptr);
+        if(!valid_state(x_curr) || !normal_eigenvalues.allFinite()) { latch_failure("invalid_lio"); continue; }
+        if(geometry_ok)
         {
           if(degrade_cnt > 0) degrade_cnt--;
         }
         else
           degrade_cnt++;
 
-        report_status(degrade_cnt>0 ? "degraded" : "tracking");
+        report_status(geometry_ok ? "tracking" : "degraded");
         pwld.clear();
         pvec_update(pptr, x_curr, pwld);
         ResultOutput::instance().pub_localtraj(pwld, jour, x_curr, sessionNames.size()-1, pcl_path);
@@ -1714,6 +1825,12 @@ public:
           opt_lsv.damping_iter(x_buf, voxhess, imu_pre_buf, &hess);
         }
 
+        if(!hess.allFinite() || !std::all_of(x_buf.begin(),x_buf.end(),[this](const IMUST &x){return valid_state(x);})) {
+          latch_failure("invalid_local_ba"); continue;
+        }
+        if((hess.block<6,6>(0,DIM).diagonal().array()==0.0).any()) {
+          latch_failure("undefined_graph_weight"); continue;
+        }
         ScanPose *bl = new ScanPose(x_buf[0], pvec_buf[0]);
         bl->v6 = hess.block<6, 6>(0, DIM).diagonal();
         for(int i=0; i<6; i++) bl->v6[i] = 1.0 / fabs(bl->v6[i]);
