@@ -213,6 +213,9 @@ bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<ImuPtr> &imus,
   prior=end;
   previous_end=end; previous_sample=at(imu_buf[count-1]);
   pl_ptr=pcl_buf.front(); pcl_buf.pop_front(); time_buf.pop_front();
+  // Keep the right bracket queued for the next scan, but expose its measurement
+  // for interpolation of the current scan endpoint.
+  ekf.right_imu=imu_buf[count];
   imus.assign(imu_buf.begin(),imu_buf.begin()+count);
   imu_buf.erase(imu_buf.begin(),imu_buf.begin()+count);
   return true;
