@@ -1591,9 +1591,9 @@ void cut_voxel_multi(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVecPtr pvec
   for(auto iter=map_pvec.begin(); iter!=map_pvec.end(); iter++)
     octs.push_back(&(*iter));
 
-  int thd_num = sws.size();
-  int g_size = octs.size();
-  if(g_size < thd_num) return;
+  const int g_size = octs.size();
+  if(g_size == 0) return;
+  const int thd_num = std::min(static_cast<int>(sws.size()), g_size);
   vector<thread*> mthreads(thd_num);
   double part = 1.0 * g_size / thd_num;
 
