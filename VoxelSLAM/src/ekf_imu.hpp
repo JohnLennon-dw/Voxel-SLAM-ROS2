@@ -82,7 +82,10 @@ public:
 
   void motion_blur(IMUST &xc, pcl::PointCloud<PointType> &pcl_in, deque<sensor_msgs::msg::Imu::SharedPtr> &imus)
   {
-    imus.push_front(last_imu);
+    auto segment=clipped_interval(imus,last_pcl_end_time,pcl_end_time);
+    // Keep the physical sample, not the interpolated endpoint, for next time.
+    last_imu=imus.back();
+    imus.swap(segment);
 
     // sync_packages has already validated both scan boundaries.
     imu_poses.clear();
@@ -98,7 +101,6 @@ public:
       sensor_msgs::msg::Imu &head = **(it_imu);
       sensor_msgs::msg::Imu &tail = **(it_imu+1);
 
-      if(toSec(tail.header.stamp) < last_pcl_end_time) continue;
 
       angvel_avr << 0.5*(head.angular_velocity.x + tail.angular_velocity.x),
                     0.5*(head.angular_velocity.y + tail.angular_velocity.y),
@@ -111,14 +113,9 @@ public:
       acc_avr = acc_avr * scale_gravity - xc.ba;
       acc_imu = R_imu * acc_avr + xc.g;
 
-      // if(toSec(head.header.stamp) < last_pcl_end_time)
-      //   dt = toSec(tail.header.stamp) - last_pcl_end_time;
-      // else
-      //   dt = toSec(tail.header.stamp) - toSec(head.header.stamp);
-      double cur_time = toSec(head.header.stamp);
-      if(cur_time < last_pcl_end_time)
-        cur_time = last_pcl_end_time;
+      const double cur_time = toSec(head.header.stamp);
       dt = toSec(tail.header.stamp) - cur_time;
+      if(!(dt>0)) throw std::runtime_error("Nonpositive clipped IMU interval");
 
       double offt = cur_time - pcl_beg_time;
       imu_poses.emplace_back(offt, R_imu, pos_imu, vel_imu, angvel_avr, acc_imu);
@@ -151,25 +148,15 @@ public:
       // imu_poses.emplace_back(offt, R_imu, pos_imu, vel_imu, angvel_avr, acc_imu);
     }
 
-    double imu_end_time = toSec(imus.back()->header.stamp);
-    double note = pcl_end_time > imu_end_time ? 1.0 : -1.0;
-    dt = note * (pcl_end_time - imu_end_time);
-    xc.v = vel_imu + note * acc_imu * dt;
-    xc.R = R_imu * Exp(note*angvel_avr, dt);
-    xc.p = pos_imu + note * vel_imu * dt + note * 0.5 * acc_imu * dt * dt;
+    // Nominal state and covariance now cover exactly the same interval.
+    // The clipped IMU deque is retained for IMU_PRE::push_imu.
+    xc.v = vel_imu;
+    xc.R = R_imu;
+    xc.p = pos_imu;
     xc.t = pcl_end_time;
-
-    sensor_msgs::msg::Imu::SharedPtr imu1(new sensor_msgs::msg::Imu(*imus.front()));
-    sensor_msgs::msg::Imu::SharedPtr imu2(new sensor_msgs::msg::Imu(*imus.back()));
-    fromSec(imu1->header.stamp, last_pcl_end_time);
-    fromSec(imu2->header.stamp, pcl_end_time);
-    // imus.pop_front();
-    last_imu = imus.back();
     last_pcl_end_time = pcl_end_time;
-    imus.front() = imu1;
-    imus.back()  = imu2;
 
-    if(point_notime)
+    if(point_notime || pcl_in.empty())
       return;
 
     auto it_pcl = pcl_in.end() - 1;
