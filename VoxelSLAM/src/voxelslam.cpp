@@ -613,7 +613,15 @@ public:
         if(converge_flag == 1)
         {
           for(pointVar &pv: *pvec_buf[i])
-            calcBodyVar(pv.pnt, dept_err, beam_err, pv.var);
+          {
+            if(correct_covariance) {
+              // motion_blur returns points in the end IMU frame. The noise
+              // model uses the compensated ray in the end LiDAR frame.
+              Eigen::Vector3d ray=extrin_para.R.transpose()*(pv.pnt-extrin_para.p);
+              calcBodyVar(ray,dept_err,beam_err,pv.var);
+              pv.var=extrin_para.R*pv.var*extrin_para.R.transpose();
+            } else calcBodyVar(pv.pnt,dept_err,beam_err,pv.var);
+          }
           pvec_update(pvec_buf[i], x_buf[i], pwld);
         }
         else
@@ -775,6 +783,7 @@ public:
     scanPoses = new vector<ScanPose*>();
     keyframes = new vector<Keyframe*>();
 
+    get_param<bool>(n,"Model/correct_covariance",correct_covariance,true);
     n->declare_parameter<bool>("finish",false);
     string lid_topic, imu_topic;
     get_param<string>(n, "General/lid_topic", lid_topic, "/livox/lidar");
@@ -913,7 +922,8 @@ public:
       {
         pointVar &pv = pptr->at(i);
         Eigen::Matrix3d phat = hat(pv.pnt);
-        Eigen::Matrix3d var_world = x_curr.R * pv.var * x_curr.R.transpose() + phat * rot_var * phat.transpose() + tsl_var;
+        Eigen::Matrix3d var_world = correct_covariance ? review::point_covariance(x_curr.R,pv.var,phat,rot_var,tsl_var)
+              : Eigen::Matrix3d(x_curr.R * pv.var * x_curr.R.transpose() + phat * rot_var * phat.transpose() + tsl_var);
         Eigen::Vector3d wld = x_curr.R * pv.pnt + x_curr.p;
 
         double sigma_d = 0;
@@ -1184,6 +1194,18 @@ public:
     x_curr.p = x_buf[win_count-1].p;
     x_curr.v = dx.R * x_curr.v;
     x_curr.g = x_buf[win_count-1].g;
+    if(correct_covariance) {
+      // A global rigid change rotates world p/v errors, not right angle/bias errors.
+      Eigen::Matrix<double,DIM,DIM> A=Eigen::Matrix<double,DIM,DIM>::Identity();
+      A.block<3,3>(3,3)=dx.R; A.block<3,3>(6,6)=dx.R;
+      x_curr.cov=A*x_curr.cov*A.transpose();
+      for(auto &x:x_buf) x.cov=A*x.cov*A.transpose();
+      auto rotate_points=[&](const PVecPtr &pts){
+        for(auto &pv:*pts) pv.var=dx.R*pv.var*dx.R.transpose();
+      };
+      for(auto &pts:pvec_buf) rotate_points(pts);
+      for(auto *bl:buf_lba2loop) rotate_points(bl->pvec);
+    }
 
     for(int i=0; i<win_size; i++)
       mp[i] = i;

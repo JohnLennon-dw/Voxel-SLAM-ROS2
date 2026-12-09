@@ -49,6 +49,8 @@ rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_pcl_livox
 #include <filesystem>
 #include <std_msgs/msg/string.hpp>
 #include "input_contract.hpp"
+#include "frame_math.hpp"
+bool correct_covariance=true;
 
 const std::string g_world_frame = "map";
 const std::string g_body_frame = "imu_link";
@@ -256,7 +258,8 @@ void pvec_update(PVecPtr pptr, IMUST &x_curr, PLV(3) &pwld)
   for(pointVar &pv: *pptr)
   {
     Eigen::Matrix3d phat = hat(pv.pnt);
-    pv.var = x_curr.R * pv.var * x_curr.R.transpose() + phat * rot_var * phat.transpose() + tsl_var;
+    pv.var = correct_covariance ? review::point_covariance(x_curr.R,pv.var,phat,rot_var,tsl_var)
+              : Eigen::Matrix3d(x_curr.R * pv.var * x_curr.R.transpose() + phat * rot_var * phat.transpose() + tsl_var);
     pwld.push_back(x_curr.R * pv.pnt + x_curr.p);
   }
 }
