@@ -85,7 +85,6 @@ double min_eigen_value;
 int max_layer = 2;
 int max_points = 100;
 double voxel_size = 1.0;
-int min_ba_point = 20;
 vector<double> plane_eigen_value_thre;
 
 void Bf_var(const pointVar &pv, Eigen::Matrix<double, 9, 9> &bcov, const Eigen::Vector3d &vec)
@@ -1429,7 +1428,6 @@ public:
 
       if(plane.is_plane)
       {
-        // if(pcr_add.N-pcr_fix.N < min_ba_point) return;
         // if(eig_value[0]/eig_value[1] > 0.1)
         //   return;
 
@@ -1691,7 +1689,7 @@ int match(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, Eigen::Vector3d &wld, P
     // iter->second->match_end(pv, pla, max_prob);
     if(flag && pla==nullptr)
     {
-      printf("pla null max_prob: %lf %ld %ld %ld\n", max_prob, iter->first.x, iter->first.y, iter->first.z);
+      std::cerr<<"pla null max_prob: "<<max_prob<<" "<<iter->first.x<<" "<<iter->first.y<<" "<<iter->first.z<<std::endl;
     }
   }
 

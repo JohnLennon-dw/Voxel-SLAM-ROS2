@@ -1,6 +1,10 @@
 #pragma once
 
 #include <algorithm>
+#include <iomanip>
+#include <sstream>
+#include <stdexcept>
+#include <pcl/pcl_macros.h>
 #include "tools.hpp"
 #include "ekf_imu.hpp"
 #include "voxel_map.hpp"
@@ -51,6 +55,7 @@ rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_pcl_livox
 #include "input_contract.hpp"
 
 const std::string g_world_frame = "map";
+bool show_global_map=false;
 const std::string g_body_frame = "imu_link";
 rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_status;
 inline void report_status(const std::string &value, bool force = false)

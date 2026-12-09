@@ -296,6 +296,7 @@ public:
 
     int plsize = pl_orig.points.size();
     pl_full.reserve(plsize);
+    if(!plsize) return;
     double time_head = pl_orig.points[0].timestamp;
     for(int i=0; i<plsize; i++)
     {
@@ -330,6 +331,7 @@ public:
 
     int plsize = pl_orig.points.size();
     pl_full.reserve(plsize);
+    if(!plsize) return toSec(msg->header.stamp);
     double t0 = pl_orig[0].timestamp;
     for(int i=0; i<plsize; i++)
     {
