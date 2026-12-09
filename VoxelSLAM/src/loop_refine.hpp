@@ -51,6 +51,8 @@ bool icp_normal(pcl::PointCloud<PointType> &pl_src, pcl::PointCloud<PointType> &
   pcl::PointCloud<pcl::PointXYZ> input_cloud;
   for(PointType &ap: pl_tar.points)
   {
+    if(!std::isfinite(ap.x) || !std::isfinite(ap.y) || !std::isfinite(ap.z) ||
+       !std::isfinite(ap.normal_x) || !std::isfinite(ap.normal_y) || !std::isfinite(ap.normal_z)) return false;
     pcl::PointXYZ pi;
     pi.x = ap.x; pi.y = ap.y; pi.z = ap.z;
     input_cloud.push_back(pi);
@@ -78,6 +80,8 @@ bool icp_normal(pcl::PointCloud<PointType> &pl_src, pcl::PointCloud<PointType> &
     for(int i=0; i<ssize; i++)
     {
       PointType &searchPoint = pl_src[i];
+      if(!std::isfinite(searchPoint.x) || !std::isfinite(searchPoint.y) || !std::isfinite(searchPoint.z) ||
+         !std::isfinite(searchPoint.normal_x) || !std::isfinite(searchPoint.normal_y) || !std::isfinite(searchPoint.normal_z)) continue;
       Eigen::Vector3d plocal(searchPoint.x, searchPoint.y, searchPoint.z);
       Eigen::Vector3d pi = pose.second * plocal + pose.first;
       pcl::PointXYZ use_search_point;
@@ -317,7 +321,8 @@ public:
   inline bool plane_judge(Eigen::Vector3d &eig_values)
   {
     // return (eig_values[0] < min_eigen_value);
-    return (eig_values[0] < gba_min_eigen_value && (eig_values[0]/eig_values[2])<gba_eigen_value_array[layer]);
+    return identifiable_plane_normal(eig_values) && eig_values[0] < gba_min_eigen_value &&
+           (eig_values[0]/eig_values[2])<gba_eigen_value_array[layer];
   }
 
   void push(int ord, Eigen::Vector3d &local, Eigen::Vector3d &world)
@@ -370,7 +375,7 @@ public:
     Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> saes(pcr_add.cov());
     Eigen::Vector3d eig_value = saes.eigenvalues();
     Eigen::Matrix3d eig_vector = saes.eigenvectors();
-    is_plane = plane_judge(eig_value);
+    is_plane = saes.info()==Eigen::Success && plane_judge(eig_value);
 
     if(is_plane)
     {
@@ -382,7 +387,7 @@ public:
           exi++;
       if(exi <= 1) return;
 
-      if(eig_value[0]/eig_value[1] > 0.12) return;
+      if(!(eig_value[1]>0) || eig_value[0]/eig_value[1] > 0.12) return;
 
       double coe = 1.0;
       // double coe = 1.0 / pcr_add.N;
