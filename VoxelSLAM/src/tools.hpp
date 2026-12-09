@@ -117,9 +117,9 @@ Eigen::Matrix3d Exp(const Eigen::Vector3d &ang_vel, const double &dt)
 
 Eigen::Vector3d Log(const Eigen::Matrix3d &R)
 {
-  double theta = (R.trace() > 3.0 - 1e-6) ? 0.0 : std::acos(0.5 * (R.trace() - 1));
-  Eigen::Vector3d K(R(2,1) - R(1,2), R(0,2) - R(2,0), R(1,0) - R(0,1));
-  return (std::abs(theta) < 0.001) ? (0.5 * K) : (0.5 * theta / std::sin(theta) * K);
+  // AngleAxis uses a quaternion-based extraction, including rotations near pi.
+  const Eigen::AngleAxisd aa(R);
+  return aa.angle() * aa.axis();
 }
 
 Eigen::Matrix3d hat(const Eigen::Vector3d &v)
@@ -181,7 +181,11 @@ struct IMUST
     setZero();
   }
 
-  IMUST(double _t, const Eigen::Matrix3d &_R, const Eigen::Vector3d &_p, const Eigen::Vector3d &_v, const Eigen::Vector3d &_bg, const Eigen::Vector3d &_ba, const Eigen::Vector3d &_g = Eigen::Vector3d(0, 0, -G_m_s2)) : t(_t), R(_R), p(_p), v(_v), bg(_bg), ba(_ba), g(_g) {}
+  IMUST(double _t, const Eigen::Matrix3d &_R, const Eigen::Vector3d &_p, const Eigen::Vector3d &_v, const Eigen::Vector3d &_bg, const Eigen::Vector3d &_ba, const Eigen::Vector3d &_g = Eigen::Vector3d(0, 0, -G_m_s2)) : t(_t), R(_R), p(_p), v(_v), bg(_bg), ba(_ba), g(_g) {
+    // These records may be copied even when used only for interpolation.
+    cov.setIdentity(); cov *= 0.0001;
+    cov.block<6,6>(9,9) *= 0.1;
+  }
 
   IMUST &operator+=(const Eigen::Matrix<double, DIM, 1> &ist)
   {
@@ -222,7 +226,7 @@ struct IMUST
     t = 0; R.setIdentity();
     p.setZero(); v.setZero();
     bg.setZero(); ba.setZero();
-    // g << 0, 0, -G_m_s2;
+    g << 0, 0, -G_m_s2;
     cov.setIdentity();
     cov *= 0.0001;
     cov.block<6, 6>(9, 9) = Eigen::Matrix<double, 6, 6>::Identity() * 0.00001;
