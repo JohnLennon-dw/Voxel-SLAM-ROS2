@@ -825,7 +825,8 @@ public:
       dxi=solve.solve(-JacT);
       if(!dxi.allFinite()) { hess->resize(0,0); return; }
 
-      x_stats_temp[0].g += dxi.tail(3);
+      // Each trial starts at the last accepted state, even after rejection.
+      x_stats_temp[0].g = x_stats[0].g + dxi.tail(3);
       for(int j=0; j<win_size; j++)
       {
         x_stats_temp[j].R = x_stats[j].R * Exp(dxi.block<3, 1>(DIM*j, 0));
