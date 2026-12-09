@@ -239,14 +239,12 @@ void down_sampling_voxel(pcl::PointCloud<PointType> &pl_feat, double voxel_size)
   if(voxel_size < 0.001) return;
 
   unordered_map<VOXEL_LOC, PointType> feat_map;
-  float loc_xyz[3];
+  double loc_xyz[3];
   for(PointType &p_c : pl_feat.points)
   {
     for(int j=0; j<3; j++)
     {
-      loc_xyz[j] = p_c.data[j] / voxel_size;
-      if(loc_xyz[j] < 0)
-        loc_xyz[j] -= 1.0;
+      loc_xyz[j] = std::floor(p_c.data[j] / voxel_size);
     }
 
     VOXEL_LOC position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
@@ -278,14 +276,12 @@ void down_sampling_close(pcl::PointCloud<PointType> &pl_feat, double voxel_size)
   if(voxel_size < 0.001) return;
 
   unordered_map<VOXEL_LOC, pcl::PointCloud<PointType>::Ptr> feat_map;
-  float loc_xyz[3];
+  double loc_xyz[3];
   for(PointType &p_c: pl_feat.points)
   {
     for(int j=0; j<3; j++)
     {
-      loc_xyz[j] = p_c.data[j] / voxel_size;
-      if(loc_xyz[j] < 0)
-        loc_xyz[j] -= 1.0;
+      loc_xyz[j] = std::floor(p_c.data[j] / voxel_size);
     }
 
     VOXEL_LOC position((int64_t)loc_xyz[0], (int64_t)loc_xyz[1], (int64_t)loc_xyz[2]);
