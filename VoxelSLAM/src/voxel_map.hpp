@@ -403,9 +403,9 @@ public:
       // Preserve the official damping and gauge. Do not invent a prior on singular DOFs.
       Eigen::LDLT<Eigen::MatrixXd> solve(Hess + u*D);
       if(solve.info()!=Eigen::Success || !solve.vectorD().allFinite() ||
-         (solve.vectorD().array()==0.0).any()) { hess->resize(0,0); return false; }
+         (solve.vectorD().array()==0.0).any()) { if(!is_calc_hess) only_residual(x_stats, voxhess); hess->resize(0,0); return false; }
       dxi=solve.solve(-JacT);
-      if(!dxi.allFinite()) { hess->resize(0,0); return false; }
+      if(!dxi.allFinite()) { if(!is_calc_hess) only_residual(x_stats, voxhess); hess->resize(0,0); return false; }
 
       for(int j=0; j<win_size; j++)
       {
@@ -420,7 +420,7 @@ public:
       if(is_display)
         printf("iter%d: (%lf %lf) u: %lf v: %.1lf q: %.2lf %lf %lf\n", i, residual1, residual2, u, v, q/q1, q1, q);
 
-      if(q > 0)
+      if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0)
       {
         x_stats = x_stats_temp;
         double one_three = 1.0 / 3;
@@ -439,9 +439,13 @@ public:
         is_converge = false;
       }
 
-      if(fabs((residual1-residual2)/residual1)<1e-6)
+      if(std::isfinite(residual1) && std::isfinite(residual2) &&
+         (residual1 == residual2 || (residual1 != 0.0 && fabs((residual1-residual2)/residual1)<1e-6)))
         break;
     }
+    // Trial residual evaluation mutates the voxel cache. Restore the accepted
+    // geometry if the final candidate was rejected.
+    if(!is_calc_hess) residual2 = only_residual(x_stats, voxhess);
     resis.push_back(residual2);
     return is_converge;
   }
@@ -602,9 +606,9 @@ public:
       // Preserve the official damping and gauge. Do not invent a prior on singular DOFs.
       Eigen::LDLT<Eigen::MatrixXd> solve(Hess + u*D);
       if(solve.info()!=Eigen::Success || !solve.vectorD().allFinite() ||
-         (solve.vectorD().array()==0.0).any()) { hess->resize(0,0); return; }
+         (solve.vectorD().array()==0.0).any()) { if(!is_calc_hess) only_residual(x_stats, voxhess, imus_factor); hess->resize(0,0); return; }
       dxi=solve.solve(-JacT);
-      if(!dxi.allFinite()) { hess->resize(0,0); return; }
+      if(!dxi.allFinite()) { if(!is_calc_hess) only_residual(x_stats, voxhess, imus_factor); hess->resize(0,0); return; }
 
       for(int j=0; j<win_size; j++)
       {
@@ -629,7 +633,7 @@ public:
       q = (residual1-residual2);
       // printf("iter%d: (%lf %lf) u: %lf v: %.1lf q: %.2lf %lf %lf\n", i, residual1, residual2, u, v, q/q1, q1, q);
 
-      if(q > 0)
+      if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0)
       {
         x_stats = x_stats_temp;
         double one_three = 1.0 / 3;
@@ -654,10 +658,12 @@ public:
 
       }
 
-      if(fabs((residual1-residual2)/residual1)<1e-6)
+      if(std::isfinite(residual1) && std::isfinite(residual2) &&
+         (residual1 == residual2 || (residual1 != 0.0 && fabs((residual1-residual2)/residual1)<1e-6)))
         break;
     }
 
+    if(!is_calc_hess) only_residual(x_stats, voxhess, imus_factor);
     // printf("ba: %lf %lf %zu\n", hesstime, resitime, voxhess.plvec_voxels.size());
 
   }
@@ -821,9 +827,9 @@ public:
       // Preserve the official damping and gauge. Do not invent a prior on singular DOFs.
       Eigen::LDLT<Eigen::MatrixXd> solve(Hess + u*D);
       if(solve.info()!=Eigen::Success || !solve.vectorD().allFinite() ||
-         (solve.vectorD().array()==0.0).any()) { hess->resize(0,0); return; }
+         (solve.vectorD().array()==0.0).any()) { if(!is_calc_hess) only_residual(x_stats, voxhess, imus_factor); hess->resize(0,0); return; }
       dxi=solve.solve(-JacT);
-      if(!dxi.allFinite()) { hess->resize(0,0); return; }
+      if(!dxi.allFinite()) { if(!is_calc_hess) only_residual(x_stats, voxhess, imus_factor); hess->resize(0,0); return; }
 
       // Each trial starts at the last accepted state, even after rejection.
       x_stats_temp[0].g = x_stats[0].g + dxi.tail(3);
@@ -845,7 +851,7 @@ public:
       q = (residual1-residual2);
       // printf("iter%d: (%lf %lf) u: %lf v: %.1lf q: %.2lf %lf %lf\n", i, residual1, residual2, u, v, q/q1, q1, q);
 
-      if(q > 0)
+      if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0)
       {
         x_stats = x_stats_temp;
         double one_three = 1.0 / 3;
@@ -869,10 +875,14 @@ public:
         }
       }
 
-      if(fabs((residual1-residual2)/residual1)<1e-6)
+      if(std::isfinite(residual1) && std::isfinite(residual2) &&
+         (residual1 == residual2 || (residual1 != 0.0 && fabs((residual1-residual2)/residual1)<1e-6)))
         break;
 
     }
+    // Trial residual evaluation mutates the voxel cache. Restore the accepted
+    // geometry if the final candidate was rejected.
+    if(!is_calc_hess) residual2 = only_residual(x_stats, voxhess, imus_factor);
     resis.push_back(residual2);
 
   }
@@ -1541,7 +1551,7 @@ void cut_voxel(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVecPtr pvec, int 
     {
       iter->second->allocate(win_count, pv, pw, sws);
       iter->second->isexist = true;
-      if(feat_tem_map.find(position) == feat_map.end())
+      if(feat_tem_map.find(position) == feat_tem_map.end())
         feat_tem_map[position] = iter->second;
     }
     else
@@ -1582,7 +1592,7 @@ void cut_voxel_multi(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVecPtr pvec
     if(iter != feat_map.end())
     {
       iter->second->isexist = true;
-      if(feat_tem_map.find(position) == feat_map.end())
+      if(feat_tem_map.find(position) == feat_tem_map.end())
         feat_tem_map[position] = iter->second;
       ot = iter->second;
     }
