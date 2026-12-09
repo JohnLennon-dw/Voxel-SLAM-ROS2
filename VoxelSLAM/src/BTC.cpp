@@ -643,6 +643,13 @@ void STDescManager::extract_binary(
   double dis_threshold_min = config_setting_.proj_dis_min_;
   double dis_threshold_max = config_setting_.proj_dis_max_;
   double high_inc = config_setting_.proj_image_high_inc_;
+  if(!project_center.allFinite() || !project_normal.allFinite() || !(project_normal.squaredNorm()>0) ||
+     !std::isfinite(resolution) || !std::isfinite(high_inc) || !(resolution>0 && high_inc>0) ||
+     !std::isfinite(dis_threshold_min) || !std::isfinite(dis_threshold_max) || !(dis_threshold_max>dis_threshold_min)) return;
+  const double bins=std::ceil((dis_threshold_max-dis_threshold_min)/high_inc);
+  // BinaryDescriptor::summary_ is an unsigned char.
+  if(!(bins>=1 && bins<=255) || (config_setting_.touch_filter_enable_ && bins<4)) return;
+  const int cut_num=static_cast<int>(bins);
   bool line_filter_enable = config_setting_.line_filter_enable_;
   double A = project_normal[0];
   double B = project_normal[1];
@@ -683,15 +690,9 @@ void STDescManager::extract_binary(
     double z = input_cloud->points[i].z;
     double dis = fabs(x * A + y * B + z * C + D);
     pcl::PointXYZ pi;
-    if (dis < dis_threshold_min || dis > dis_threshold_max) {
-      continue;
-    } else {
-      if (dis > dis_threshold_min && dis <= dis_threshold_max) {
-        pi.x = x;
-        pi.y = y;
-        pi.z = z;
-      }
-    }
+    // Half-open distance bins: the upper endpoint is outside the image.
+    if(!std::isfinite(dis) || dis < dis_threshold_min || dis >= dis_threshold_max) continue;
+    pi.x = x; pi.y = y; pi.z = z;
     Eigen::Vector3d cur_project;
 
     cur_project[0] = (-A * (B * y + C * z + D) + x * (B * B + C * C)) /
@@ -788,7 +789,6 @@ void STDescManager::extract_binary(
     for (int y = 0; y < y_axis_len; y++) {
       // calc segment dis array
       if (img_count[x][y] > 0) {
-        int cut_num = (dis_threshold_max - dis_threshold_min) / high_inc;
         std::vector<bool> occup_list;
         std::vector<double> cnt_list;
         BinaryDescriptor single_binary;
@@ -799,7 +799,7 @@ void STDescManager::extract_binary(
         for (size_t j = 0; j < dis_container[x][y].size(); j++) {
           int cnt_index =
               (dis_container[x][y][j] - dis_threshold_min) / high_inc;
-          cnt_list[cnt_index]++;
+          if(cnt_index>=0 && cnt_index<cut_num) cnt_list[cnt_index]++;
         }
         double segmnt_dis = 0;
         for (size_t i = 0; i < cut_num; i++) {
@@ -839,7 +839,7 @@ void STDescManager::extract_binary(
           }
         }
       }
-      if (max_dis >= binary_min_dis) {
+      if (max_dis_x_index>=0 && max_dis_y_index>=0 && max_dis >= binary_min_dis) {
         bool is_touch = true;
         if (config_setting_.touch_filter_enable_) {
           is_touch = binary_container[max_dis_x_index][max_dis_y_index]
