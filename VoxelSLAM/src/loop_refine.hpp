@@ -46,6 +46,7 @@ struct ScanPose
 
 bool icp_normal(pcl::PointCloud<PointType> &pl_src, pcl::PointCloud<PointType> &pl_tar, pair<Eigen::Vector3d, Eigen::Matrix3d> &pose, double icp_eigval)
 {
+  if(pl_src.empty() || pl_tar.empty() || !pose.first.allFinite() || !pose.second.allFinite()) return false;
   pcl::KdTreeFLANN<pcl::PointXYZ> kd_tree;
   pcl::PointCloud<pcl::PointXYZ> input_cloud;
   for(PointType &ap: pl_tar.points)
@@ -112,7 +113,12 @@ bool icp_normal(pcl::PointCloud<PointType> &pl_src, pcl::PointCloud<PointType> &
       }
     }
 
-    Eigen::Matrix<double, 6, 1> dxi = Hess.ldlt().solve(-JacT);
+    if(match_num<6 || !Hess.allFinite() || !JacT.allFinite()) return false;
+    Eigen::LDLT<Eigen::Matrix<double,6,6>> solver(Hess);
+    if(solver.info()!=Eigen::Success || !solver.vectorD().allFinite() ||
+       (solver.vectorD().array()<=0.0).any()) return false;
+    Eigen::Matrix<double,6,1> dxi=solver.solve(-JacT);
+    if(!dxi.allFinite()) return false;
     pose.second = pose.second * Exp(dxi.head(3));
     pose.first = pose.first + dxi.tail(3);
 
@@ -137,6 +143,7 @@ bool icp_normal(pcl::PointCloud<PointType> &pl_src, pcl::PointCloud<PointType> &
   }
 
   Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> saes(mat_norm);
+  if(saes.info()!=Eigen::Success || !saes.eigenvalues().allFinite()) return false;
   Eigen::Vector3d eig_vec = saes.eigenvalues();
   printf("eigvalue: %lf %lf %lf %d\n", eig_vec[0], eig_vec[1], eig_vec[2], is_converge);
   return eig_vec[0] > icp_eigval && is_converge == 1;
@@ -449,11 +456,10 @@ public:
     {
       Eigen::Vector3d local(ap.x, ap.y, ap.z);
       Eigen::Vector3d world = xc.R * local + xc.p;
-      float loc[3];
+      double loc[3];
       for(int j=0; j<3; j++)
       {
-        loc[j] = world[j] / gba_voxel_size;
-        if(loc[j] < 0) loc[j] -= 1;
+        loc[j] = std::floor(world[j] / gba_voxel_size);
       }
 
       VOXEL_LOC position(loc[0], loc[1], loc[2]);
