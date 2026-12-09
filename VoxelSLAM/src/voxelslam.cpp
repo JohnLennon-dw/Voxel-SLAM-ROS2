@@ -468,13 +468,12 @@ public:
       acc_avr = acc_avr * imupre_scale_gravity - xc.ba;
 
       double dt = toSec(head.header.stamp) - toSec(tail.header.stamp);
-      Eigen::Matrix3d acc_avr_skew = hat(acc_avr);
-      Eigen::Matrix3d Exp_f = Exp(angvel_avr, dt);
-
+      // Invert the forward step: acceleration was evaluated at R_head,
+      // not R_tail. dt here is negative.
+      R_imu = R_imu * Exp(angvel_avr, dt);
       acc_imu = R_imu * acc_avr + xc.g;
       pos_imu = pos_imu + vel_imu * dt + 0.5 * acc_imu * dt * dt;
       vel_imu = vel_imu + acc_imu * dt;
-      R_imu = R_imu * Exp_f;
 
       double offt = toSec(head.header.stamp) - pcl_beg_time;
       imu_poses.emplace_back(offt, R_imu, pos_imu, vel_imu, angvel_avr, acc_imu);
@@ -1294,13 +1293,7 @@ public:
     }
     const double end=odom_ekf.pcl_end_time;
     if(!stationary_ends.empty()) {
-      // Same endpoint convention as IMUEKF::motion_blur. Keep raw IMUs unchanged.
-      deque<ImuPtr> segment=imus;
-      segment.push_front(std::make_shared<sensor_msgs::msg::Imu>(*odom_ekf.last_imu));
-      segment.back()=std::make_shared<sensor_msgs::msg::Imu>(*imus.back());
-      fromSec(segment.front()->header.stamp,stationary_ends.back());
-      fromSec(segment.back()->header.stamp,end);
-      stationary_intervals.push_back(std::move(segment));
+      stationary_intervals.push_back(odom_ekf.clipped_interval(imus,stationary_ends.back(),end));
     }
     odom_ekf.last_imu=imus.back();
     stationary_ends.push_back(end); stationary_clouds.push_back(cloud);
@@ -1321,6 +1314,7 @@ public:
       if(pl.size()<1000) { pl=*stationary_clouds[i]; down_sampling_close(pl,down_size/2); }
       PVecPtr pts(new PVec);
       var_init(extrin_para,pl,pts,dept_err,beam_err);
+      if(pts->empty()) { latch_failure("no_valid_stationary_rays"); return 0; }
       PLV(3) world; world.reserve(pts->size());
       pvec_update(pts,x_curr,world); pvec_buf.push_back(pts);
       if(i>0) {
@@ -1365,6 +1359,7 @@ public:
     double downkd = down_size >= 0.5 ? down_size : 0.5;
     down_sampling_voxel(*pcl_curr, downkd);
     var_init(extrin_para, *pcl_curr, pptr, dept_err, beam_err);
+    if(pptr->empty()) { latch_failure("no_valid_initial_rays"); return 0; }
     lio_state_estimation_kdtree(pptr);
     if(!valid_state(x_curr)) { latch_failure("invalid_initial_alignment"); return 0; }
 
@@ -1710,6 +1705,7 @@ public:
 
         PVecPtr pptr(new PVec);
         var_init(extrin_para, pl_down, pptr, dept_err, beam_err);
+        if(pptr->empty()) { latch_failure("no_valid_rays"); continue; }
 
         if(!valid_state(x_curr)) { latch_failure("propagation_state"); continue; }
         const double lio_start=get_time_sec();
@@ -2298,6 +2294,8 @@ public:
           if(i < 0) continue;
           Keyframe &sp = *(keyframes->at(i));
           sp.exist = 0;
+          // Each keyframe is inserted once, not cumulatively on every pass.
+          pvec_tem.clear();
           pvec_tem.reserve(sp.plptr->size());
           pointVar pv; pv.var.setZero();
           for(PointType &ap: sp.plptr->points)
