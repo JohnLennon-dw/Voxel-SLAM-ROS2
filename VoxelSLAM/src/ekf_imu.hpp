@@ -3,6 +3,7 @@
 
 #include "tools.hpp"
 #include <deque>
+#include <stdexcept>
 #include <sensor_msgs/msg/imu.hpp>
 
 class IMUEKF
@@ -13,7 +14,47 @@ public:
   double pcl_beg_time, pcl_end_time, last_pcl_end_time;
   int init_num;
   Eigen::Vector3d mean_acc, mean_gyr;
-  sensor_msgs::msg::Imu::SharedPtr last_imu;
+  using ImuSample=sensor_msgs::msg::Imu;
+  using SamplePtr=ImuSample::SharedPtr;
+  SamplePtr last_imu, right_imu;
+
+  // Linear interpolation of the two physical measurements bracketing a
+  // boundary. Do not change raw samples retained by the input queue.
+  static SamplePtr interpolate(const SamplePtr &a,const SamplePtr &b,double t)
+  {
+    const double ta=toSec(a->header.stamp), tb=toSec(b->header.stamp);
+    if(t==ta) return a;
+    if(t==tb) return b;
+    if(!(ta<t && t<tb)) throw std::invalid_argument("IMU interpolation outside interval");
+    const double alpha=(t-ta)/(tb-ta);
+    auto out=std::make_shared<ImuSample>(*a);
+    fromSec(out->header.stamp,t);
+    auto blend=[alpha](double x,double y){return x+alpha*(y-x);};
+    out->angular_velocity.x=blend(a->angular_velocity.x,b->angular_velocity.x);
+    out->angular_velocity.y=blend(a->angular_velocity.y,b->angular_velocity.y);
+    out->angular_velocity.z=blend(a->angular_velocity.z,b->angular_velocity.z);
+    out->linear_acceleration.x=blend(a->linear_acceleration.x,b->linear_acceleration.x);
+    out->linear_acceleration.y=blend(a->linear_acceleration.y,b->linear_acceleration.y);
+    out->linear_acceleration.z=blend(a->linear_acceleration.z,b->linear_acceleration.z);
+    return out;
+  }
+
+  // raw contains samples strictly after begin and no later than end.
+  // The two boundary measurements are shared with the preintegration.
+  std::deque<SamplePtr> clipped_interval(const std::deque<SamplePtr> &raw,double begin,double end) const
+  {
+    if(raw.empty() || !last_imu || !right_imu || !(end>begin))
+      throw std::invalid_argument("Incomplete IMU interval");
+    std::deque<SamplePtr> segment;
+    segment.push_back(interpolate(last_imu,raw.front(),begin));
+    for(const auto &m:raw)
+    {
+      const double t=toSec(m->header.stamp);
+      if(t>begin && t<end) segment.push_back(m);
+    }
+    segment.push_back(interpolate(raw.back(),right_imu,end));
+    return segment;
+  }
   int min_init_num = 30;
   Eigen::Vector3d angvel_last, acc_s_last;
 
