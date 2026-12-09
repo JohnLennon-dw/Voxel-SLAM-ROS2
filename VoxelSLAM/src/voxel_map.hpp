@@ -8,7 +8,7 @@
 #include <unordered_set>
 #include <mutex>
 
-#include "tools.hpp"
+#include <pcl/io/pcd_io.h>
 #include <fstream>
 
 struct pointVar
@@ -16,7 +16,6 @@ struct pointVar
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   Eigen::Vector3d pnt;
   Eigen::Matrix3d var;
-  float intensity = 0;
 };
 
 using PVec = vector<pointVar>;
@@ -62,7 +61,7 @@ void down_sampling_pvec(PVec &pvec, double voxel_size, pcl::PointCloud<PointType
     ap.normal_z = pv.var(2, 2);
     pl_keep.push_back(ap);
   }
- 
+
 }
 
 struct Plane
@@ -89,39 +88,6 @@ double voxel_size = 1.0;
 int min_ba_point = 20;
 vector<double> plane_eigen_value_thre;
 
-// Odometry/fix_plane_init. Off reproduces stock VoxelSLAM exactly.
-//
-// plane_update() -- the only writer of plane.center/normal/radius -- runs
-// behind `pcr_fix.N < max_points` in margi(). That reads as "stop refreshing a
-// plane once the voxel is saturated", and for a voxel that fills up gradually
-// it is: by the time it passes max_points it was initialized long ago.
-//
-// But loop_update() rebuilds the map from keyframes, dumping thousands of
-// points into every voxel at once. Those voxels are born saturated, so the
-// guard blocks the FIRST write, not a refresh. recut() still sets is_plane, and
-// the voxel ends up advertising a plane with center = normal = 0, radius = 0.
-// The association gate `range_dis <= 9*radius` then rejects every point, so the
-// EKF goes blind across the whole rebuilt map. Measured on x30_mid360: 7919 of
-// 9260 scan points hit such a voxel on the first scan after the closure.
-//
-// When on, plane_update() is additionally allowed to run for a plane that has
-// no geometry yet. Voxels that grew normally are unaffected (radius > 0 already).
-//
-// Measured A/B on x30_mid360 (1003 s, 1 loop closure), on vs off: points landing
-// on a geometry-less plane fell 520368 -> 13258, trajectory was unchanged (mean
-// divergence 1.0 cm, final position slightly closer to origin), and it cost no
-// time. Not 100%: plane_update() is only reached from margi(), which visits only
-// sliding-window voxels, so a keyframe voxel the robot never re-approaches still
-// never gets initialized.
-//
-// Caveat if you turn this on: the fixed path is push_fix_novar(), which does not
-// accumulate cov_add. plane_update() therefore derives plane_var from a zero
-// covariance, so the plane claims zero uncertainty of its own and the EKF weights
-// it by measurement noise alone -- overconfident. Benign in the A/B above, but
-// the principled fix is to have that path accumulate cov_add (push_fix already
-// does; only push_fix_novar skips it).
-bool fix_plane_init = false;
-
 void Bf_var(const pointVar &pv, Eigen::Matrix<double, 9, 9> &bcov, const Eigen::Vector3d &vec)
 {
   Eigen::Matrix<double, 6, 3> Bi;
@@ -147,7 +113,7 @@ public:
   vector<PointCluster> sig_vecs;
   vector<vector<PointCluster>> plvec_voxels;
   vector<double> coeffs;
-  PLV(3) eig_values; PLM(3) eig_vectors; 
+  PLV(3) eig_values; PLM(3) eig_vectors;
   vector<PointCluster> pcr_adds;
   int win_size;
 
@@ -187,7 +153,7 @@ public:
       //   sig_tran[i].transform(sig_orig[i], xs[i]);
       //   sig += sig_tran[i];
       // }
-      
+
       // const Eigen::Vector3d &vBar = sig.v / sig.N;
       // Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> saes(sig.P/sig.N - vBar * vBar.transpose());
       // const Eigen::Vector3d &lmbd = saes.eigenvalues();
@@ -198,7 +164,7 @@ public:
       Eigen::Matrix3d U = eig_vectors[a];
       int NN = pcr_adds[a].N;
       Eigen::Vector3d vBar = pcr_adds[a].v / NN;
-      
+
       Eigen::Vector3d u[3] = {U.col(0), U.col(1), U.col(2)};
       Eigen::Vector3d &uk = u[kk];
       Eigen::Matrix3d ukukT = uk * uk.transpose();
@@ -223,7 +189,7 @@ public:
         Eigen::Vector3d PiRiTuk = Pi * RiTuk;
         viRiTuk[i] = vihat * RiTuk;
         viRiTukukT[i] = viRiTuk[i] * uk.transpose();
-        
+
         Eigen::Vector3d ti_v = xs[i].p - vBar;
         double ukTti_v = uk.dot(ti_v);
 
@@ -264,14 +230,14 @@ public:
           Hess.block<6, 6>(6*i, 6*j) += coe * Hb;
         }
       }
-      
+
       residual += coe * lmbd[kk];
     }
 
     for(int i=1; i<win_size; i++)
       for(int j=0; j<i; j++)
         Hess.block<6, 6>(6*i, 6*j) = Hess.block<6, 6>(6*j, 6*i).transpose();
-    
+
   }
 
   void evaluate_only_residual(const vector<IMUST> &xs, int head, int end, double &residual)
@@ -309,7 +275,7 @@ public:
 
       residual += coeffs[a] * lmbd[kk];
     }
-    
+
   }
 
   void clear()
@@ -334,7 +300,7 @@ public:
     // int thd_num = 4;
     double residual = 0;
     Hess.setZero(); JacT.setZero();
-    PLM(-1) hessians(thd_num); 
+    PLM(-1) hessians(thd_num);
     PLV(-1) jacobins(thd_num);
 
     for(int i=0; i<thd_num; i++)
@@ -378,7 +344,8 @@ public:
     int g_size = voxhess.plvec_voxels.size();
     if(g_size < thd_num)
     {
-      printf("Too Less Voxel"); exit(0);
+      voxhess.evaluate_only_residual(x_stats,0,g_size,residual1);
+      return residual1;
     }
     vector<thread*> mthreads(thd_num, nullptr);
     double part = 1.0 * g_size / thd_num;
@@ -387,7 +354,7 @@ public:
 
     for(int i=0; i<thd_num; i++)
     {
-      if(i != 0) 
+      if(i != 0)
         mthreads[i]->join();
       else
         voxhess.evaluate_only_residual(x_stats, part*i, part*(i+1), residuals[i]);
@@ -432,7 +399,7 @@ public:
       Hess.leftCols(6).setZero();
       Hess.block<6, 6>(0, 0).setIdentity();
       JacT.head(6).setZero();
-      
+
       D.diagonal() = Hess.diagonal();
       dxi = (Hess + u*D).ldlt().solve(-JacT);
 
@@ -501,7 +468,7 @@ public:
     int thd_num = 5;
     double residual = 0;
     Hess.setZero(); JacT.setZero();
-    PLM(-1) hessians(thd_num); 
+    PLM(-1) hessians(thd_num);
     PLV(-1) jacobins(thd_num);
     vector<double> resis(thd_num, 0);
 
@@ -526,7 +493,6 @@ public:
 
     for(int i=0; i<win_size-1; i++)
     {
-      if(imus_factor[i] == nullptr) continue;
       jtj.setZero(); gg.setZero();
       residual += imus_factor[i]->give_evaluate(x_stats[i], x_stats[i+1], jtj, gg, true);
       Hess.block<DIM*2, DIM*2>(i*DIM, i*DIM) += jtj;
@@ -577,15 +543,12 @@ public:
       mthreads[i] = new thread(&LidarFactor::evaluate_only_residual, &voxhess, x_stats, part*i, part*(i+1), ref(residuals[i]));
 
     for(int i=0; i<win_size-1; i++)
-    {
-      if(imus_factor[i] == nullptr) continue;
       residual1 += imus_factor[i]->give_evaluate(x_stats[i], x_stats[i+1], jtj, gg, false);
-    }
     residual1 *= (imu_coef * 0.5);
 
     for(int i=0; i<thd_num; i++)
     {
-      if(i != 0) 
+      if(i != 0)
       {
         mthreads[i]->join(); delete mthreads[i];
       }
@@ -614,7 +577,7 @@ public:
 
     double hesstime = 0;
     double resitime = 0;
-  
+
     // for(int i=0; i<10; i++)
     for(int i=0; i<3; i++)
     {
@@ -624,15 +587,6 @@ public:
         residual1 = divide_thread(x_stats, voxhess, imus_factor, Hess, JacT);
         hesstime += get_time_sec() - tm;
         *hess = Hess;
-
-        // LiDAR-only (LO) poses carry no IMU factor, so their v/bg/ba diagonal
-        // is structurally zero; the LM term u*diag(Hess) cannot lift a zero, so
-        // the solve is singular and returns NaN updates that poison the voxel
-        // map (freeze). Add a small absolute prior on the velocity/bias DOFs of
-        // every pose. Applied to the solve copy only, not the exported *hess.
-        for(int j=0; j<win_size; j++)
-          for(int k=6; k<DIM; k++)
-            Hess(DIM*j+k, DIM*j+k) += 1e-6;
       }
 
       Hess.topRows(DIM).setZero();
@@ -653,7 +607,7 @@ public:
       }
 
       for(int j=0; j<win_size-1; j++)
-        if(imus_factor[j]) imus_factor[j]->update_state(dxi.block<DIM, 1>(DIM*j, 0));
+        imus_factor[j]->update_state(dxi.block<DIM, 1>(DIM*j, 0));
 
       double q1 = 0.5 * dxi.dot(u*D*dxi-JacT);
 
@@ -685,7 +639,6 @@ public:
 
         for(int j=0; j<win_size-1; j++)
         {
-          if(imus_factor[j] == nullptr) continue;
           imus_factor[j]->dbg = imus_factor[j]->dbg_buf;
           imus_factor[j]->dba = imus_factor[j]->dba_buf;
         }
@@ -723,7 +676,7 @@ public:
     int thd_num = 5;
     double residual = 0;
     Hess.setZero(); JacT.setZero();
-    PLM(-1) hessians(thd_num); 
+    PLM(-1) hessians(thd_num);
     PLV(-1) jacobins(thd_num);
     vector<double> resis(thd_num, 0);
 
@@ -748,7 +701,6 @@ public:
 
     for(int i=0; i<win_size-1; i++)
     {
-      if(imus_factor[i] == nullptr) continue;
       jtj.setZero(); gg.setZero();
       residual += imus_factor[i]->give_evaluate_g(x_stats[i], x_stats[i+1], jtj, gg, true);
       Hess.block<DIM*2, DIM*2>(i*DIM, i*DIM) += jtj.block<2*DIM, 2*DIM>(0, 0);
@@ -804,15 +756,12 @@ public:
       mthreads[i] = new thread(&LidarFactor::evaluate_only_residual, &voxhess, x_stats, part*i, part*(i+1), ref(residuals[i]));
 
     for(int i=0; i<win_size-1; i++)
-    {
-      if(imus_factor[i] == nullptr) continue;
       residual1 += imus_factor[i]->give_evaluate_g(x_stats[i], x_stats[i+1], jtj, gg, false);
-    }
     residual1 *= (imu_coef * 0.5);
 
     for(int i=0; i<thd_num; i++)
     {
-      if(i != 0) 
+      if(i != 0)
       {
         mthreads[i]->join(); delete mthreads[i];
       }
@@ -837,20 +786,13 @@ public:
     double residual1, residual2, q;
     bool is_calc_hess = true;
     vector<IMUST> x_stats_temp = x_stats;
-    
+
     for(int i=0; i<max_iter; i++)
     {
       if(is_calc_hess)
       {
         residual1 = divide_thread(x_stats, voxhess, imus_factor, Hess, JacT);
         *hess = Hess;
-
-        // See LI_BA_Optimizer: LO poses have zero v/bg/ba diagonal (no IMU
-        // factor); regularize so the LM solve stays non-singular. gravity tail
-        // (last 3) is left to its own factor.
-        for(int j=0; j<win_size; j++)
-          for(int k=6; k<DIM; k++)
-            Hess(DIM*j+k, DIM*j+k) += 1e-6;
       }
 
       if(i == 0)
@@ -881,13 +823,13 @@ public:
       }
 
       for(int j=0; j<win_size-1; j++)
-        if(imus_factor[j]) imus_factor[j]->update_state(dxi.block<DIM, 1>(DIM*j, 0));
+        imus_factor[j]->update_state(dxi.block<DIM, 1>(DIM*j, 0));
 
       double q1 = 0.5 * dxi.dot(u*D*dxi-JacT);
       residual2 = only_residual(x_stats_temp, voxhess, imus_factor);
       q = (residual1-residual2);
       // printf("iter%d: (%lf %lf) u: %lf v: %.1lf q: %.2lf %lf %lf\n", i, residual1, residual2, u, v, q/q1, q1, q);
-      
+
       if(q > 0)
       {
         x_stats = x_stats_temp;
@@ -907,7 +849,6 @@ public:
 
         for(int j=0; j<win_size-1; j++)
         {
-          if(imus_factor[j] == nullptr) continue;
           imus_factor[j]->dbg = imus_factor[j]->dbg_buf;
           imus_factor[j]->dba = imus_factor[j]->dba_buf;
         }
@@ -918,7 +859,7 @@ public:
 
     }
     resis.push_back(residual2);
-    
+
   }
 
 };
@@ -1093,7 +1034,7 @@ public:
 
       if(leaves[leafnum] == nullptr)
       {
-        leaves[leafnum] = new OctoTree(layer+1, wdsize); 
+        leaves[leafnum] = new OctoTree(layer+1, wdsize);
         leaves[leafnum]->voxel_center[0] = voxel_center[0] + (2*xyz[0]-1)*quater_length;
         leaves[leafnum]->voxel_center[1] = voxel_center[1] + (2*xyz[1]-1)*quater_length;
         leaves[leafnum]->voxel_center[2] = voxel_center[2] + (2*xyz[2]-1)*quater_length;
@@ -1188,10 +1129,10 @@ public:
     {
       Eigen::Matrix3d ukl = u[k] * u[l].transpose();
       Eigen::Matrix<double, 1, 9> fkl;
-      fkl.head(6) << ukl(0, 0), ukl(1, 0)+ukl(0, 1), ukl(2, 0)+ukl(0, 2), 
+      fkl.head(6) << ukl(0, 0), ukl(1, 0)+ukl(0, 1), ukl(2, 0)+ukl(0, 2),
                      ukl(1, 1), ukl(1, 2)+ukl(2, 1),           ukl(2, 2);
       fkl.tail(3) = -(u[k].dot(plane.center) * u[l] + u[l].dot(plane.center) * u[k]);
-      
+
       u_c += nv / (eig_value[l]-eig_value[k]) * u[k] * fkl;
     }
 
@@ -1230,7 +1171,7 @@ public:
         else if(layer >= max_layer)
           return;
       }
-      
+
       if(pcr_fix.N != 0)
       {
         fix_divide(sws);
@@ -1280,7 +1221,7 @@ public:
         eig_value  = vox_opt.eig_values[opt_state];
         eig_vector = vox_opt.eig_vectors[opt_state];
         opt_state = -1;
-        
+
         for(int i=0; i<mgsize; i++)
         if(sw->pcrs_local[mp[i]].N != 0)
         {
@@ -1303,12 +1244,10 @@ public:
           eig_value = saes.eigenvalues();
           eig_vector = saes.eigenvectors();
         }
-        
+
       }
 
-      // radius <= 0 means plane_update() has never run for this plane -- see
-      // fix_plane_init. Initializing is not the same as refreshing.
-      if(plane.is_plane && (pcr_fix.N < max_points || (fix_plane_init && plane.radius <= 0)))
+      if(pcr_fix.N < max_points && plane.is_plane)
       if(pcr_add.N - last_num >= 5 || last_num <= 10)
       {
         plane_update();
@@ -1334,7 +1273,7 @@ public:
         for(int i=0; i<mgsize; i++)
           if(pcrs_world[i].N != 0)
             pcr_add -= pcrs_world[i];
-        
+
         if(point_fix.size() != 0)
           PVec().swap(point_fix);
       }
@@ -1345,12 +1284,12 @@ public:
         sw->pcrs_local[mp[i]].clear();
         sw->points[mp[i]].clear();
       }
-      
+
       if(pcr_fix.N >= pcr_add.N)
         isexist = false;
       else
         isexist = true;
-      
+
       mVox.unlock();
     }
     else
@@ -1485,7 +1424,7 @@ public:
       Eigen::Matrix3d eig_vectors = saes.eigenvectors();
       Eigen::Vector3d eig_values  = saes.eigenvalues();
 
-      PointType ap; 
+      PointType ap;
       // ap.intensity = ins;
 
       if(plane.is_plane)
@@ -1598,7 +1537,7 @@ void cut_voxel(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVecPtr pvec, int 
       feat_tem_map[position] = ot;
     }
   }
-  
+
 }
 
 // Cut the current scan into corresponding voxel in multi thread
@@ -1695,7 +1634,7 @@ void cut_voxel_multi(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVecPtr pvec
       mthreads[i]->join();
       delete mthreads[i];
     }
-    
+
   }
 
 }
@@ -1729,7 +1668,7 @@ void cut_voxel(unordered_map<VOXEL_LOC, OctoTree*> &feat_map, PVec &pvec, int wd
       feat_map[position] = ot;
     }
   }
-  
+
 }
 
 // Match the point with the plane in the voxel map

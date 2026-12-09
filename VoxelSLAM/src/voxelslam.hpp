@@ -18,9 +18,6 @@
 #ifdef VOXELSLAM_WITH_LIVOX
 #include <livox_ros_driver2/msg/custom_msg.hpp>
 #endif
-#include <traversability_msgs/msg/key_frame.hpp>
-#include <traversability_msgs/msg/key_frame_additions.hpp>
-#include <traversability_msgs/msg/key_frame_updates.hpp>
 #include <pcl_conversions/pcl_conversions.h>
 #include <tf2_ros/transform_broadcaster.h>
 #include <geometry_msgs/msg/transform_stamped.hpp>
@@ -43,150 +40,49 @@ std::shared_ptr<tf2_ros::TransformBroadcaster> g_tf_br;
 PubCloud pub_scan, pub_cmap, pub_init, pub_pmap;
 PubCloud pub_test, pub_prev_path, pub_curr_path;
 rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_odom;
-// Corrected (SLAM/map-frame) odometry — jumps at loop closures. Published
-// alongside the continuous /Odometry so consumers can pick their world.
-rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_odom_corrected;
-// Keyframe trajectory as stamped poses WITH orientation (nav_msgs/Path),
-// republished corrected after loop closure. Consumers (e.g. the keyframe
-// terrain map) anchor data to these poses and re-render when they move.
-rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pub_kf_path;
-// Observation outputs for the REP-105 (continuous-odometry) experiment.
-// pub_path_corrected — live trajectory in the SLAM (corrected) world;
-//   loop_update() rigidly moves the WHOLE stored history by dx, so this
-//   path snaps at a loop closure exactly like the internal map does.
-// pub_path_continuous — same trajectory with every closure correction
-//   folded into g_T_map_odom instead of the pose; never jumps. This is
-//   what a future odom->base_link output would look like.
-rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pub_path_corrected;
-rclcpp::Publisher<nav_msgs::msg::Path>::SharedPtr pub_path_continuous;
-// Per-scan pose-health flag for downstream mapping consumers.
-// stamp = scan time; frame_id = "degenerate" while scan matching is failing
-// (degrade_cnt > 0) or within General.degen_grace seconds after a system
-// reset (post-reset settling); "ok" otherwise. The elevation mapping node
-// drops point-cloud frames whose stamp falls in a degenerate interval.
-rclcpp::Publisher<std_msgs::msg::Header>::SharedPtr pub_degen;
-// Keyframe export for the traversability_mapping library (suchetanrs):
-// additions when a keyframe settles, updates with corrected poses after a
-// loop closure. Created only when General/pub_trav_keyframes is true.
-rclcpp::Publisher<traversability_msgs::msg::KeyFrameAdditions>::SharedPtr pub_trav_add;
-rclcpp::Publisher<traversability_msgs::msg::KeyFrameUpdates>::SharedPtr pub_trav_upd;
 rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_imu;
 rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_pcl;
 #ifdef VOXELSLAM_WITH_LIVOX
 rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_pcl_livox;
 #endif
+#include <atomic>
+#include <filesystem>
+#include <std_msgs/msg/string.hpp>
+#include "input_contract.hpp"
 
-// Frame names for the published TF and clouds. Defaults keep the original
-// standalone-SLAM behaviour (camera_init/aft_mapped). Override via params
-// (e.g. odom/base_link) to plug into a nav2/tf tree. g_odom_topic != "" enables
-// a nav_msgs/Odometry publisher.
-std::string g_world_frame = "camera_init";
-std::string g_body_frame  = "aft_mapped";
-std::string g_odom_topic  = "";
-// REP-105 split (opt-in): when non-empty, pub_odom_func publishes
-//   world_frame -> odom_frame  = g_T_map_odom   (jumps at loop closures)
-//   odom_frame  -> body_frame  = continuous pose (never jumps)
-// and /Odometry carries the CONTINUOUS pose in odom_frame. When empty
-// (default), behaviour is byte-identical to the original single-TF output.
-std::string g_odom_frame  = "";
-// Traversability keyframe export (off by default; see pub_trav_add above).
-// trav_kf_dist throttles additions by travelled distance — the library keeps
-// one point cloud in RAM per added keyframe.
-bool g_pub_trav = false;
-double g_trav_kf_dist = 0.5;
-// Accumulated loop-closure correction (the future map->odom transform in
-// REP-105 terms). Updated only inside loop_update(), which runs on the same
-// odometry thread that publishes — no locking needed. continuous_pose =
-// g_T_map_odom.inverse() * corrected_pose is bitwise-continuous across a
-// closure because the same dx enters both.
-Eigen::Isometry3d g_T_map_odom = Eigen::Isometry3d::Identity();
-// Pose-health flag state (see pub_degen). g_last_reset_time is the scan time
-// of the last system_reset(); flags stay "degenerate" for g_degen_grace
-// seconds afterwards to cover post-reset re-initialization settling.
-double g_degen_grace = 3.0;
-double g_last_reset_time = -1e18;
-// After a system_reset the odom world restarts at the origin: everything
-// downstream consumers accumulated in the old odom frame is invalid. The
-// first per-scan flag after a reset carries frame_id "reset" (consumers
-// treat it as degenerate AND discard their odom-frame state).
-bool g_reset_pending = false;
-// PV-LIO-style stationary initialization (General.static_init): when the
-// first IMU window is stationary, initialize gravity/bias from the IMU
-// average and skip the motion BA (whose free-gravity estimate is
-// unobservable without excitation and trips the |g| gate -> reset-retry).
-bool g_static_init = false;
-// Backing buffers for the two observation paths (~2 Hz appends).
-nav_msgs::msg::Path g_path_corrected, g_path_continuous;
-int g_path_decim = 0;
+const std::string g_world_frame = "map";
+const std::string g_body_frame = "imu_link";
+rclcpp::Publisher<std_msgs::msg::String>::SharedPtr pub_status;
+inline void report_status(const std::string &value, bool force = false)
+{
+  // Called only by the odometry thread. Steady clock also works on a paused bag.
+  static double last = -1e12;
+  static std::string previous;
+  double now = get_time_sec();
+  if(!force && previous == value && now-last < 1.0) return;
+  last = now; previous = value;
+  if(pub_status && rclcpp::ok()) {
+    std_msgs::msg::String out; out.data = value; pub_status->publish(out);
+  }
+}
 
+inline bool wanted(const PubCloud &pub)
+{
+  return rclcpp::ok() && pub && pub->get_subscription_count() > 0;
+}
 template <typename T>
-void pub_pl_func(T &pl, PubCloud &pub)
+void pub_pl_func(T &pl, PubCloud &pub, double stamp = -1)
 {
   // Guard against the shutdown window: worker threads may still call this
   // after the context is invalidated by a SIGINT/SIGTERM handler.
-  if(!rclcpp::ok() || !g_node || !pub) return;
+  if(!wanted(pub)) return;
   pl.height = 1; pl.width = pl.size();
   sensor_msgs::msg::PointCloud2 output;
   pcl::toROSMsg(pl, output);
   output.header.frame_id = g_world_frame;
-  output.header.stamp = g_node->now();
+  if(stamp >= 0) fromSec(output.header.stamp, stamp);
+  else output.header.stamp = g_node->now();
   pub->publish(output);
-}
-
-// Publish the keyframe trajectory as nav_msgs/Path (stamped poses with
-// orientation). `tail` may add not-yet-settled keyframes after the main list.
-// Pose stamps carry the scan time (x.t) so consumers can match data captured
-// at that moment; after loop_update the same stamps reappear with corrected
-// poses, signalling a re-anchor.
-inline void pub_kf_path_func(const std::vector<ScanPose*> &poses,
-                             const std::deque<ScanPose*> &tail)
-{
-  if(!rclcpp::ok() || !g_node || !pub_kf_path) return;
-  nav_msgs::msg::Path path;
-  path.header.frame_id = g_world_frame;
-  path.header.stamp = g_node->now();
-  path.poses.reserve(poses.size() + tail.size());
-  auto add = [&path](const IMUST &x)
-  {
-    geometry_msgs::msg::PoseStamped ps;
-    ps.header.frame_id = path.header.frame_id;
-    ps.header.stamp = rclcpp::Time(static_cast<int64_t>(x.t * 1e9));
-    ps.pose.position.x = x.p[0];
-    ps.pose.position.y = x.p[1];
-    ps.pose.position.z = x.p[2];
-    Eigen::Quaterniond q(x.R);
-    q.normalize();
-    ps.pose.orientation.w = q.w();
-    ps.pose.orientation.x = q.x();
-    ps.pose.orientation.y = q.y();
-    ps.pose.orientation.z = q.z();
-    path.poses.push_back(ps);
-  };
-  for(const ScanPose *bl: poses) add(bl->x);
-  for(const ScanPose *bl: tail) add(bl->x);
-  pub_kf_path->publish(path);
-}
-
-// Fill one traversability_msgs/KeyFrame from a SLAM state. kf_pointcloud is
-// left empty on purpose: traversability_node buffers the lidar topic itself
-// (use_lidar_pointcloud: true) and matches by timestamp, so the stamp must be
-// the scan time x.t (same time base as the lidar message headers).
-inline traversability_msgs::msg::KeyFrame make_trav_kf(uint64_t id, const IMUST &x)
-{
-  traversability_msgs::msg::KeyFrame kf;
-  kf.kf_timestamp_in_nanosec = static_cast<uint64_t>(x.t * 1e9);
-  kf.kf_id = id;
-  kf.map_id = 0;
-  kf.kf_pose.position.x = x.p[0];
-  kf.kf_pose.position.y = x.p[1];
-  kf.kf_pose.position.z = x.p[2];
-  Eigen::Quaterniond q(x.R);
-  q.normalize();
-  kf.kf_pose.orientation.w = q.w();
-  kf.kf_pose.orientation.x = q.x();
-  kf.kf_pose.orientation.y = q.y();
-  kf.kf_pose.orientation.z = q.z();
-  return kf;
 }
 
 // ROS2 replacement for ros::NodeHandle::param<T>(name, val, default).
@@ -212,174 +108,108 @@ double imu_last_time = -1;
 int point_notime = 0;
 double last_pcl_time = -1;
 
-// Hybrid LIO/LO fallback controls (wired from the Odometry config namespace).
-// These live at namespace scope because sync_packages() and the IMU/PCL intake
-// buffers are namespace-scope, not members of VOXEL_SLAM.
-bool enable_lo_fallback = true;   // master switch for LiDAR-only fallback
-double imu_gap_thresh = 0.05;     // s of IMU silence past scan-end that declares a gap
-bool sys_init_done = false;       // set true once the front-end has finished one init
 
-void imu_handler(const sensor_msgs::msg::Imu::ConstSharedPtr &msg_in)
+using ImuPtr = sensor_msgs::msg::Imu::SharedPtr;
+double max_imu_gap_s = 0.02;
+double max_scan_s = 0.11;
+std::string input_fault;
+size_t backlog = 0;
+void imu_handler(const sensor_msgs::msg::Imu::ConstSharedPtr &m)
 {
-  static int flag = 1;
-  if(flag)
-  {
-    flag = 0;
-    printf("Time0: %lf\n", toSec(msg_in->header.stamp));
-  }
-
-  sensor_msgs::msg::Imu::SharedPtr msg(new sensor_msgs::msg::Imu(*msg_in));
-
-  // For Hilti 2022 exp03
-  // double t0 = 1646320760 + 255.5;
-  // double t1 = 1646320760 + 256.2;
-  // double tc = toSec(msg->header.stamp);
-  // if(tc > t0 && tc < t1)
-  //   msg->linear_acceleration.z = -9.7;
-
-  mBuf.lock();
-  imu_last_time = toSec(msg->header.stamp);
-  imu_buf.push_back(msg);
-  mBuf.unlock();
+  const auto &a=m->linear_acceleration, &w=m->angular_velocity;
+  const double t = toSec(m->header.stamp);
+  std::lock_guard<std::mutex> guard(mBuf);
+  if(!input_fault.empty()) return;
+  if(t < 0 || m->header.stamp.nanosec >= 1000000000u ||
+     !std::isfinite(a.x) || !std::isfinite(a.y) || !std::isfinite(a.z) ||
+     !std::isfinite(w.x) || !std::isfinite(w.y) || !std::isfinite(w.z))
+    input_fault="invalid_imu";
+  else if(t <= imu_last_time) input_fault="imu_time_regression";
+  else if(imu_buf.size() >= 800) input_fault="imu_overflow";
+  else { imu_last_time=t; imu_buf.push_back(std::make_shared<sensor_msgs::msg::Imu>(*m)); }
 }
 
 template<class T>
 void pcl_handler(T &msg)
 {
-  pcl::PointCloud<PointType>::Ptr pl_ptr(new pcl::PointCloud<PointType>());
-  double t0 = feat.process(msg, *pl_ptr);
-
-  if(pl_ptr->empty())
-  {
-    PointType ap; 
-    ap.x = 0; ap.y = 0; ap.z = 0; 
-    ap.intensity = 0; ap.curvature = 0;
-    pl_ptr->push_back(ap);
-    ap.curvature = 0.09;
-    pl_ptr->push_back(ap);
-  }
-
-  sort(pl_ptr->begin(), pl_ptr->end(), [](PointType &x, PointType &y)
-  {
-    return x.curvature < y.curvature;
+  pcl::PointCloud<PointType>::Ptr cloud(new pcl::PointCloud<PointType>());
+  const double start = feat.process(msg,*cloud);
+  auto &points = cloud->points;
+  points.erase(std::remove_if(points.begin(),points.end(),[](const PointType &p){
+    return !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+           !std::isfinite(p.curvature) || p.curvature < 0 || p.curvature > max_scan_s;
+  }),points.end());
+  cloud->width = points.size(); cloud->height=1;
+  std::sort(points.begin(),points.end(),[](const PointType &a,const PointType &b){
+    return a.curvature < b.curvature;
   });
-  while(pl_ptr->back().curvature > 0.11)
-    pl_ptr->points.pop_back();
-
-  mBuf.lock();
-  time_buf.push_back(t0);
-  pcl_buf.push_back(pl_ptr);
-  mBuf.unlock();
+  std::lock_guard<std::mutex> guard(mBuf);
+  if(!input_fault.empty()) return;
+  if(points.empty() || !std::isfinite(start) || start<0 || msg->header.stamp.nanosec>=1000000000u)
+    input_fault="invalid_cloud";
+  else if(start<=last_pcl_time) input_fault="lidar_time_regression";
+  else if(pcl_buf.size()>=20) input_fault="lidar_overflow";
+  else { last_pcl_time=start; time_buf.push_back(start); pcl_buf.push_back(cloud); }
 }
 
-bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<sensor_msgs::msg::Imu::SharedPtr> &imus, IMUEKF &p_imu, bool &lo_scan)
+bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<ImuPtr> &imus, IMUEKF &ekf)
 {
-  static bool pl_ready = false;
-  lo_scan = false;
-
-  if(!pl_ready)
-  {
-    if(pcl_buf.empty()) return false;
-
-    mBuf.lock();
-    pl_ptr = pcl_buf.front();
-    p_imu.pcl_beg_time = time_buf.front();
-    pcl_buf.pop_front(); time_buf.pop_front();
-    mBuf.unlock();
-
-    p_imu.pcl_end_time = p_imu.pcl_beg_time + pl_ptr->back().curvature;
-
-    if(point_notime)
-    {
-      if(last_pcl_time < 0)
-      {
-        last_pcl_time = p_imu.pcl_beg_time;
-        return false;
-      }
-
-      p_imu.pcl_end_time = p_imu.pcl_beg_time;
-      p_imu.pcl_beg_time = last_pcl_time;
-      last_pcl_time = p_imu.pcl_end_time;
-    }
-
-    pl_ready = true;
-  }
-
-  if(!pl_ready) return false;
-
-  // Normal (IMU-covered) path: the IMU stream has advanced past this scan's end.
-  if(imu_last_time > p_imu.pcl_end_time)
-  {
-    // Gather every IMU sample up to the scan end. Guard imu_buf.empty() BEFORE
-    // every front() -- dereferencing an empty deque is undefined behaviour and
-    // can hang the odometry thread.
-    mBuf.lock();
-    while((!imu_buf.empty()) && (toSec(imu_buf.front()->header.stamp) <= p_imu.pcl_end_time))
-    {
-      imus.push_back(imu_buf.front());
-      imu_buf.pop_front();
-    }
-    mBuf.unlock();
-
-    // Detect a hole straddled by the drained samples: when the IMU resumes
-    // after a dropout, this scan's samples are pre-gap leftovers + post-gap
-    // samples with a ~gap-sized jump between them. Integrating motion_blur
-    // across that jump blows the state up, so treat such a boundary scan as
-    // LiDAR-only (CV prediction) instead.
-    bool imu_hole = false;
-    for(size_t k = 1; k < imus.size(); k++)
-      if(toSec(imus[k]->header.stamp) - toSec(imus[k-1]->header.stamp) > imu_gap_thresh)
-      { imu_hole = true; break; }
-
-    if(imus.size() > 4 && !imu_hole)
-    {
-      lo_scan = false;
-      pl_ready = false;
-      return true;
-    }
-
-    // Under-covered or straddling a hole. If the LiDAR-only fallback is
-    // available, release this scan LO (discard the straddling samples so they
-    // never reach motion_blur); otherwise fall back to the original behaviour.
-    if(enable_lo_fallback && sys_init_done)
-    {
-      imus.clear();
-      lo_scan = true;
-      pl_ready = false;
-      return true;
-    }
-    if(!imus.empty())
-    {
-      lo_scan = false;
-      pl_ready = false;
-      return true;
+  static double previous_end=-1;
+  static double previous_sample=-1;
+  static double last_log=-1e12;
+  std::unique_lock<std::mutex> guard(mBuf);
+  backlog=pcl_buf.size();
+  auto fail=[&](std::string reason){
+    input_fault=reason;
+    guard.unlock();
+    report_status("fault:"+reason+":restart_required");
+    if(get_time_sec()-last_log>=2.0) {
+      last_log=get_time_sec();
+      RCLCPP_ERROR(g_node->get_logger(),"Input stopped (%s). Correct input and restart to initialize.",reason.c_str());
     }
     return false;
+  };
+  if(!input_fault.empty()) return fail(input_fault);
+  if(pcl_buf.empty()) return false;
+  double begin=time_buf.front(), end=begin+pcl_buf.front()->back().curvature;
+  static double prior=-1;
+  if(point_notime) {
+    if(prior<0) { prior=begin; time_buf.pop_front(); pcl_buf.pop_front(); return false; }
+    end=begin; begin=prior;
   }
-
-  // IMU has NOT reached this scan's end. Either just latency (wait) or a
-  // genuine IMU dropout. Fall back to LiDAR-only only once the system has
-  // initialized, the fallback is enabled, and the gap is real: newer LiDAR is
-  // already queued past the last IMU sample, or the buffered scans extend
-  // more than imu_gap_thresh past that last IMU sample. imus stays empty.
-  bool genuine_gap =
-      (!time_buf.empty() && time_buf.front() > imu_last_time) ||
-      (!time_buf.empty() && (time_buf.back() - imu_last_time > imu_gap_thresh));
-
-  if(enable_lo_fallback && sys_init_done && pl_ready && genuine_gap)
-  {
-    lo_scan = true;
-    pl_ready = false;
-    return true;
+  if(!(end>begin) || (previous_end>=0 && begin<previous_end-1e-6))
+    return fail("scan_interval");
+  if(imu_buf.empty() || imu_last_time<=end) {
+    guard.unlock();
+    static double first_wait=-1;
+    static double pending=-1;
+    if(pending!=end) { pending=end; first_wait=get_time_sec(); }
+    if(get_time_sec()-first_wait>0.2) report_status("waiting_for_imu");
+    return false;
   }
-
-  // No fallback (or not yet initialized, or gap below threshold => just
-  // latency): keep the original waiting behaviour. Never crash.
-  return false;
+  auto at=[](const ImuPtr &m){return toSec(m->header.stamp);};
+  if(previous_end<0 && at(imu_buf.front())>begin) {
+    if(at(imu_buf.front())-begin>1.0) return fail("clock_mismatch");
+    time_buf.pop_front(); pcl_buf.pop_front();
+    guard.unlock(); report_status("waiting_for_left_boundary"); return false;
+  }
+  size_t count=0;
+  while(count<imu_buf.size() && at(imu_buf[count])<=end) ++count;
+  if(count==imu_buf.size()) return false;
+  const auto result=review::coverage(begin,end,previous_end,previous_sample,count,
+      [&](size_t i){return at(imu_buf[i]);},max_imu_gap_s);
+  if(result!=review::Coverage::ready) return fail(review::reason(result));
+  ekf.pcl_beg_time=begin; ekf.pcl_end_time=end;
+  prior=end;
+  previous_end=end; previous_sample=at(imu_buf[count-1]);
+  pl_ptr=pcl_buf.front(); pcl_buf.pop_front(); time_buf.pop_front();
+  imus.assign(imu_buf.begin(),imu_buf.begin()+count);
+  imu_buf.erase(imu_buf.begin(),imu_buf.begin()+count);
+  return true;
 }
 
 double dept_err, beam_err;
-void calcBodyVar(Eigen::Vector3d &pb, const float range_inc, const float degree_inc, Eigen::Matrix3d &var) 
+void calcBodyVar(Eigen::Vector3d &pb, const float range_inc, const float degree_inc, Eigen::Matrix3d &var)
 {
   if (pb[2] == 0)
     pb[2] = 0.0001;
@@ -412,7 +242,6 @@ void var_init(IMUST &ext, pcl::PointCloud<PointType> &pl_cur, PVecPtr pptr, doub
     PointType &ap = pl_cur[i];
     pointVar &pv = pptr->at(i);
     pv.pnt << ap.x, ap.y, ap.z;
-    pv.intensity = ap.intensity;
     calcBodyVar(pv.pnt, dept_err, beam_err, pv.var);
     pv.pnt = ext.R * pv.pnt + ext.p;
     pv.var = ext.R * pv.var * ext.R.transpose();
@@ -439,7 +268,7 @@ void read_lidarstate(string filename, vector<ScanPose*> &bl_tem)
   if(!file.is_open())
   {
     printf("Error: %s not found\n", filename.c_str());
-    exit(0);
+    throw std::runtime_error("Cannot open saved pose file");
   }
 
   string lineStr, str;
@@ -450,7 +279,8 @@ void read_lidarstate(string filename, vector<ScanPose*> &bl_tem)
     stringstream ss(lineStr);
     while(getline(ss, str, ' '))
       nums.push_back(stod(str));
-    
+
+    if(nums.size()<8) throw std::runtime_error("Truncated pose record");
     IMUST xx;
     xx.t = nums[0];
     xx.p << nums[1], nums[2], nums[3];
@@ -468,7 +298,7 @@ void read_lidarstate(string filename, vector<ScanPose*> &bl_tem)
     bl_tem.push_back(blp);
 
     if(nums.size() >= 26)
-      for(int i=0; i<6; i++) 
+      for(int i=0; i<6; i++)
         blp->v6[i] = nums[i + 20];
   }
 }
@@ -517,4 +347,3 @@ void icp_check(pcl::PointCloud<PointType> &pl_src, pcl::PointCloud<PointType> &p
   }
   pub_pl_func(pl1, pub_src); pub_pl_func(pl2, pub_tar);
 }
-

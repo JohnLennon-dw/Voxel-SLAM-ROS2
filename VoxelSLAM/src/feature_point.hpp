@@ -31,9 +31,9 @@ POINT_CLOUD_REGISTER_POINT_STRUCT(velodyne_ros::Point,
     (std::uint16_t, ring, ring)
 )
 
-namespace ouster_ros 
+namespace ouster_ros
 {
-  struct EIGEN_ALIGN16 Point 
+  struct EIGEN_ALIGN16 Point
   {
     PCL_ADD_POINT4D;
     float intensity;
@@ -126,11 +126,11 @@ public:
     case HESAI:
       hesai_handler(msg, pl_full);
       break;
-    
+
     case ROBOSENSE:
       t0 = robosense_handler(msg, pl_full);
       break;
-    
+
     case TARTANAIR:
       tartanair_handler(msg, pl_full);
       break;
@@ -146,6 +146,7 @@ public:
 #ifdef VOXELSLAM_WITH_LIVOX
   void livox_handler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
   {
+    if(msg->point_num != msg->points.size()) return;
     int plsize = msg->point_num;
     pl_full.reserve(plsize);
 
@@ -156,7 +157,7 @@ public:
       ap.y = msg->points[i].y;
       ap.z = msg->points[i].z;
       ap.intensity = msg->points[i].reflectivity;
-      // ap.curvature = msg->points[i].offset_time / float(1000000); // ms
+      if(!std::isfinite(ap.x) || !std::isfinite(ap.y) || !std::isfinite(ap.z)) continue;
       ap.curvature = msg->points[i].offset_time / float(1000000000); // s
 
       if(i % point_filter_num == 0)
@@ -187,7 +188,7 @@ public:
         velodyne_ros::Point &iter = pl_orig[i];
         PointType ap;
         ap.x = iter.x; ap.y = iter.y; ap.z = iter.z;
-        
+
         // ap.intensity = iter.intensity;
         // ap.curvature = iter.time * 1e-3; // ms
         // ap.curvature = iter.time * 1e-6;
@@ -221,7 +222,7 @@ public:
 
         if(fabs(ap.x) < 0.1)
           continue;
-        
+
         double yaw_angle = atan2(ap.y, ap.x) * 57.2957 - yaw_bias;
         if(first_point)
         {
@@ -289,7 +290,7 @@ public:
   }
 
   void hesai_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
-  { 
+  {
     pcl::PointCloud<xt32_ros::Point> pl_orig;
     pcl::fromROSMsg(*msg, pl_orig);
 
@@ -364,7 +365,7 @@ public:
     {
       pp.x = ap.x;
       pp.y = ap.y;
-      pp.z = ap.z; 
+      pp.z = ap.z;
       pl_full.push_back(pp);
     }
 

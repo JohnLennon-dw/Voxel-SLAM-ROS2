@@ -5,13 +5,6 @@
 #include <deque>
 #include <sensor_msgs/msg/imu.hpp>
 
-struct ImuStatePark
-{
-  Eigen::Vector3d bg, ba, g;
-  Eigen::Matrix3d cov_bg, cov_ba;   // marginal blocks cov(9:12,9:12), cov(12:15,12:15)
-  bool valid = false;
-};
-
 class IMUEKF
 {
 public:
@@ -37,11 +30,6 @@ public:
 
   int point_notime = 0;
 
-  Eigen::Vector3d cov_gyr_lo = Eigen::Vector3d::Ones();  // CV process noise on omega during LO
-  Eigen::Vector3d cov_acc_lo = Eigen::Vector3d::Ones();  // CV process noise on velocity during LO
-  Eigen::Vector3d last_frame_mean_gyr = Eigen::Vector3d::Zero();  // avg bias-corrected gyro of last IMU frame
-  ImuStatePark park;
-
   IMUEKF()
   {
     init_flag = false;
@@ -54,12 +42,7 @@ public:
   {
     imus.push_front(last_imu);
 
-    if(last_pcl_end_time - pcl_beg_time > 0.01)
-    {
-      printf("%lf %lf\n", pcl_beg_time, last_pcl_end_time);
-      printf("LiDAR time regress. Please check data\n"); exit(0);
-    }
-
+    // sync_packages has already validated both scan boundaries.
     imu_poses.clear();
     // imu_poses.emplace_back(0, xc.R, xc.p, xc.v, angvel_last, acc_s_last);
 
@@ -68,7 +51,6 @@ public:
     Eigen::Matrix<double, DIM, DIM> F_x, cov_w;
 
     double dt = 0;
-    Eigen::Vector3d gyr_sum = Eigen::Vector3d::Zero(); int gyr_cnt = 0;
     for(auto it_imu=imus.begin(); it_imu!=imus.end()-1; it_imu++)
     {
       sensor_msgs::msg::Imu &head = **(it_imu);
@@ -76,15 +58,14 @@ public:
 
       if(toSec(tail.header.stamp) < last_pcl_end_time) continue;
 
-      angvel_avr << 0.5*(head.angular_velocity.x + tail.angular_velocity.x), 
-                    0.5*(head.angular_velocity.y + tail.angular_velocity.y), 
+      angvel_avr << 0.5*(head.angular_velocity.x + tail.angular_velocity.x),
+                    0.5*(head.angular_velocity.y + tail.angular_velocity.y),
                     0.5*(head.angular_velocity.z + tail.angular_velocity.z);
-      acc_avr << 0.5*(head.linear_acceleration.x + tail.linear_acceleration.x), 
-                 0.5*(head.linear_acceleration.y + tail.linear_acceleration.y), 
+      acc_avr << 0.5*(head.linear_acceleration.x + tail.linear_acceleration.x),
+                 0.5*(head.linear_acceleration.y + tail.linear_acceleration.y),
                  0.5*(head.linear_acceleration.z + tail.linear_acceleration.z);
 
       angvel_avr -= xc.bg;
-      gyr_sum += angvel_avr; gyr_cnt++;
       acc_avr = acc_avr * scale_gravity - xc.ba;
       acc_imu = R_imu * acc_avr + xc.g;
 
@@ -99,7 +80,7 @@ public:
 
       double offt = cur_time - pcl_beg_time;
       imu_poses.emplace_back(offt, R_imu, pos_imu, vel_imu, angvel_avr, acc_imu);
-      
+
       Eigen::Matrix3d acc_avr_skew = hat(acc_avr);
       Eigen::Matrix3d Exp_f = Exp(angvel_avr, dt);
 
@@ -127,8 +108,6 @@ public:
       // double offt = max(toSec(head.header.stamp) - pcl_beg_time, 0.0);
       // imu_poses.emplace_back(offt, R_imu, pos_imu, vel_imu, angvel_avr, acc_imu);
     }
-
-    if(gyr_cnt > 0) last_frame_mean_gyr = gyr_sum / gyr_cnt;
 
     double imu_end_time = toSec(imus.back()->header.stamp);
     double note = pcl_end_time > imu_end_time ? 1.0 : -1.0;
@@ -180,72 +159,6 @@ public:
 
   }
 
-  // LiDAR-only in-state predictor (used when IMU is absent; takes no imus).
-  // Mirrors the VoxelMap only_propag: constant omega stored in xc.bg, constant
-  // velocity in xc.v. Deskew reuses the exact motion_blur convention: curvature
-  // is seconds-from-begin (no /1000 scaling), points compensated to the end pose.
-  void cv_motion_blur(IMUST &xc, pcl::PointCloud<PointType> &pcl_in, double pcl_beg, double pcl_end)
-  {
-    double dt = pcl_end - last_pcl_end_time;
-    // predict (constant omega in bg, constant velocity in v)
-    xc.R = xc.R * Exp(xc.bg, dt);
-    xc.p = xc.p + xc.v * dt;
-    xc.t = pcl_end;
-    Eigen::Matrix<double, DIM, DIM> F_x, cov_w;
-    F_x.setIdentity(); cov_w.setZero();
-    F_x.block<3,3>(0,0) = Exp(xc.bg, -dt);
-    F_x.block<3,3>(0,9) = I33 * dt;
-    F_x.block<3,3>(3,6) = I33 * dt;
-    cov_w.block<3,3>(9,9).diagonal() = cov_gyr_lo * dt * dt;
-    cov_w.block<3,3>(6,6).diagonal() = cov_acc_lo * dt * dt;
-    xc.cov = F_x * xc.cov * F_x.transpose() + cov_w;
-    last_pcl_end_time = pcl_end;
-    if(point_notime) return;
-    double scan_dur = pcl_end - pcl_beg;
-    for(auto &pt: pcl_in.points) {
-      double off = pt.curvature - scan_dur; // <= 0, curvature = seconds-from-begin
-      Eigen::Matrix3d R_i = xc.R * Exp(xc.bg, off);
-      Eigen::Vector3d T_ei = xc.v * off;
-      Eigen::Vector3d P_i(pt.x, pt.y, pt.z);
-      Eigen::Vector3d P_c = Lid_rot_to_IMU.transpose() *
-        (xc.R.transpose() * (R_i * (Lid_rot_to_IMU * P_i + Lid_offset_to_IMU) + T_ei) - Lid_offset_to_IMU);
-      pt.x = P_c(0); pt.y = P_c(1); pt.z = P_c(2);
-    }
-  }
-
-  void park_and_enter_lo(IMUST &x, const Eigen::Vector3d &seed_omega)
-  {
-    park.bg = x.bg; park.ba = x.ba; park.g = x.g;
-    park.cov_bg = x.cov.block<3,3>(9,9);
-    park.cov_ba = x.cov.block<3,3>(12,12);
-    park.valid = true;
-    // repurpose bg as omega, seeded from the averaged pre-gap gyro
-    x.bg = seed_omega;
-    // omega prior: loose, zero cross-covariance to rows/cols 0:9
-    x.cov.block<3, DIM>(9,0).setZero();
-    x.cov.block<DIM, 3>(0,9).setZero();
-    x.cov.block<3,3>(9,9) = cov_gyr_lo.asDiagonal();
-    // freeze accel bias: tiny variance, zero cross terms (stop LO registration corrupting it)
-    x.cov.block<3, DIM>(12,0).setZero();
-    x.cov.block<DIM, 3>(0,12).setZero();
-    x.cov.block<3,3>(12,12) = 1e-8 * Eigen::Matrix3d::Identity();
-    // v and its covariance are left untouched (shared across modes)
-  }
-
-  void restore_and_exit_lo(IMUST &x)
-  {
-    if(!park.valid) return;
-    x.bg = park.bg; x.ba = park.ba; x.g = park.g;
-    // zero stale cross-covariance between bias block (9:15) and pose/vel (0:9)
-    x.cov.block<6, 9>(9,0).setZero();
-    x.cov.block<9, 6>(0,9).setZero();
-    x.cov.block<3,3>(9,9) = park.cov_bg;
-    x.cov.block<3,3>(12,12) = park.cov_ba;
-    // inflate velocity covariance so the first IMU scans re-tighten it
-    x.cov.block<3,3>(6,6) += 0.25 * Eigen::Matrix3d::Identity();
-    park.valid = false;
-  }
-
   void IMU_init(deque<sensor_msgs::msg::Imu::SharedPtr> &imus)
   {
     Eigen::Vector3d cur_acc, cur_gyr;
@@ -260,7 +173,7 @@ public:
 
       if(init_num != 0)
       {
-        mean_acc += (cur_acc - mean_acc) / init_num; 
+        mean_acc += (cur_acc - mean_acc) / init_num;
         mean_gyr += (cur_gyr - mean_gyr) / init_num;
       }
       else
@@ -269,7 +182,7 @@ public:
         mean_gyr = cur_gyr;
         init_num = 1;
       }
-      
+
       init_num++;
     }
 
@@ -298,4 +211,3 @@ public:
 };
 
 #endif
-

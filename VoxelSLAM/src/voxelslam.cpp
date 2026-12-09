@@ -13,163 +13,25 @@ public:
 
   void pub_odom_func(IMUST &xc)
   {
-    if(!rclcpp::ok() || !g_node || !g_tf_br) return;
-    Eigen::Quaterniond q_this(xc.R);
-    Eigen::Vector3d t_this = xc.p;
-
-    rclcpp::Time stamp = g_node->now();
-    if(g_odom_frame.empty())
-    {
-      // Legacy single-TF output: world_frame -> body_frame = corrected pose.
-      geometry_msgs::msg::TransformStamped transform;
-      transform.header.stamp = stamp;
-      transform.header.frame_id = g_world_frame;
-      transform.child_frame_id = g_body_frame;
-      transform.transform.translation.x = t_this.x();
-      transform.transform.translation.y = t_this.y();
-      transform.transform.translation.z = t_this.z();
-      transform.transform.rotation.w = q_this.w();
-      transform.transform.rotation.x = q_this.x();
-      transform.transform.rotation.y = q_this.y();
-      transform.transform.rotation.z = q_this.z();
-      g_tf_br->sendTransform(transform);
-
-      // Optional nav_msgs/Odometry (same pose) for nav2 / elevation-mapping stacks.
-      if(pub_odom)
-      {
-        nav_msgs::msg::Odometry odom;
-        odom.header.stamp = stamp;
-        odom.header.frame_id = g_world_frame;
-        odom.child_frame_id = g_body_frame;
-        odom.pose.pose.position.x = t_this.x();
-        odom.pose.pose.position.y = t_this.y();
-        odom.pose.pose.position.z = t_this.z();
-        odom.pose.pose.orientation.w = q_this.w();
-        odom.pose.pose.orientation.x = q_this.x();
-        odom.pose.pose.orientation.y = q_this.y();
-        odom.pose.pose.orientation.z = q_this.z();
-        pub_odom->publish(odom);
-        if(pub_odom_corrected)
-          pub_odom_corrected->publish(odom);
-      }
-    }
-    else
-    {
-      // REP-105 split. Corrections live in world->odom; odom->body is
-      // continuous across loop closures because loop_update() folds the same
-      // dx into g_T_map_odom that it applies to the pose (the two cancel).
-      Eigen::Isometry3d T_mb = Eigen::Isometry3d::Identity();
-      T_mb.linear() = xc.R;
-      T_mb.translation() = xc.p;
-      Eigen::Isometry3d T_ob = g_T_map_odom.inverse() * T_mb;
-      Eigen::Quaterniond q_mo(g_T_map_odom.linear());
-      q_mo.normalize();
-      Eigen::Quaterniond q_ob(T_ob.linear());
-      q_ob.normalize();
-
-      std::vector<geometry_msgs::msg::TransformStamped> tfs(2);
-      tfs[0].header.stamp = stamp;
-      tfs[0].header.frame_id = g_world_frame;
-      tfs[0].child_frame_id = g_odom_frame;
-      tfs[0].transform.translation.x = g_T_map_odom.translation().x();
-      tfs[0].transform.translation.y = g_T_map_odom.translation().y();
-      tfs[0].transform.translation.z = g_T_map_odom.translation().z();
-      tfs[0].transform.rotation.w = q_mo.w();
-      tfs[0].transform.rotation.x = q_mo.x();
-      tfs[0].transform.rotation.y = q_mo.y();
-      tfs[0].transform.rotation.z = q_mo.z();
-      tfs[1].header.stamp = stamp;
-      tfs[1].header.frame_id = g_odom_frame;
-      tfs[1].child_frame_id = g_body_frame;
-      tfs[1].transform.translation.x = T_ob.translation().x();
-      tfs[1].transform.translation.y = T_ob.translation().y();
-      tfs[1].transform.translation.z = T_ob.translation().z();
-      tfs[1].transform.rotation.w = q_ob.w();
-      tfs[1].transform.rotation.x = q_ob.x();
-      tfs[1].transform.rotation.y = q_ob.y();
-      tfs[1].transform.rotation.z = q_ob.z();
-      g_tf_br->sendTransform(tfs);
-
-      // /Odometry carries the CONTINUOUS pose in odom_frame.
-      if(pub_odom)
-      {
-        nav_msgs::msg::Odometry odom;
-        odom.header.stamp = stamp;
-        odom.header.frame_id = g_odom_frame;
-        odom.child_frame_id = g_body_frame;
-        odom.pose.pose.position.x = T_ob.translation().x();
-        odom.pose.pose.position.y = T_ob.translation().y();
-        odom.pose.pose.position.z = T_ob.translation().z();
-        odom.pose.pose.orientation.w = q_ob.w();
-        odom.pose.pose.orientation.x = q_ob.x();
-        odom.pose.pose.orientation.y = q_ob.y();
-        odom.pose.pose.orientation.z = q_ob.z();
-        pub_odom->publish(odom);
-      }
-      // /Odometry_Corrected carries the map-frame pose (jumps at closures).
-      if(pub_odom_corrected)
-      {
-        nav_msgs::msg::Odometry odom;
-        odom.header.stamp = stamp;
-        odom.header.frame_id = g_world_frame;
-        odom.child_frame_id = g_body_frame;
-        odom.pose.pose.position.x = t_this.x();
-        odom.pose.pose.position.y = t_this.y();
-        odom.pose.pose.position.z = t_this.z();
-        odom.pose.pose.orientation.w = q_this.w();
-        odom.pose.pose.orientation.x = q_this.x();
-        odom.pose.pose.orientation.y = q_this.y();
-        odom.pose.pose.orientation.z = q_this.z();
-        pub_odom_corrected->publish(odom);
-      }
-    }
-
-    // Observation paths (corrected vs continuous), decimated to every 5th
-    // scan (~2 Hz on a 10 Hz lidar). Same trajectory, two treatments of the
-    // loop correction: g_path_corrected holds SLAM-world poses (history is
-    // snapped by loop_update), g_path_continuous folds corrections into
-    // g_T_map_odom so it never jumps.
-    if(pub_path_corrected && pub_path_continuous && ++g_path_decim >= 5)
-    {
-      g_path_decim = 0;
-      geometry_msgs::msg::PoseStamped ps;
-      ps.header.stamp = stamp;
-      ps.header.frame_id = g_world_frame;
-      ps.pose.position.x = t_this.x();
-      ps.pose.position.y = t_this.y();
-      ps.pose.position.z = t_this.z();
-      ps.pose.orientation.w = q_this.w();
-      ps.pose.orientation.x = q_this.x();
-      ps.pose.orientation.y = q_this.y();
-      ps.pose.orientation.z = q_this.z();
-      g_path_corrected.poses.push_back(ps);
-
-      Eigen::Isometry3d T_mb = Eigen::Isometry3d::Identity();
-      T_mb.linear() = xc.R;
-      T_mb.translation() = xc.p;
-      Eigen::Isometry3d T_ob = g_T_map_odom.inverse() * T_mb;
-      Eigen::Quaterniond q_ob(T_ob.linear());
-      q_ob.normalize();
-      ps.pose.position.x = T_ob.translation().x();
-      ps.pose.position.y = T_ob.translation().y();
-      ps.pose.position.z = T_ob.translation().z();
-      ps.pose.orientation.w = q_ob.w();
-      ps.pose.orientation.x = q_ob.x();
-      ps.pose.orientation.y = q_ob.y();
-      ps.pose.orientation.z = q_ob.z();
-      g_path_continuous.poses.push_back(ps);
-
-      g_path_corrected.header.frame_id = g_world_frame;
-      g_path_corrected.header.stamp = stamp;
-      g_path_continuous.header = g_path_corrected.header;
-      pub_path_corrected->publish(g_path_corrected);
-      pub_path_continuous->publish(g_path_continuous);
-    }
+    if(!rclcpp::ok()) return;
+    geometry_msgs::msg::TransformStamped tf;
+    fromSec(tf.header.stamp,xc.t);
+    tf.header.frame_id=g_world_frame; tf.child_frame_id=g_body_frame;
+    Eigen::Quaterniond q(xc.R); q.normalize();
+    auto &t=tf.transform.translation; t.x=xc.p.x(); t.y=xc.p.y(); t.z=xc.p.z();
+    auto &a=tf.transform.rotation; a.x=q.x(); a.y=q.y(); a.z=q.z(); a.w=q.w();
+    g_tf_br->sendTransform(tf);
+    nav_msgs::msg::Odometry msg;
+    msg.header=tf.header; msg.child_frame_id=tf.child_frame_id;
+    msg.pose.pose.orientation=a;
+    auto &p=msg.pose.pose.position; p.x=t.x; p.y=t.y; p.z=t.z;
+    pub_odom->publish(msg);
   }
 
   void pub_localtraj(PLV(3) &pwld, double jour, IMUST &x_curr, int cur_session, pcl::PointCloud<PointType> &pcl_path)
   {
     pub_odom_func(x_curr);
+    if(wanted(pub_scan)) {
     pcl::PointCloud<PointType> pcl_send;
     pcl_send.reserve(pwld.size());
     for(Eigen::Vector3d &pw: pwld)
@@ -181,8 +43,9 @@ public:
       ap.z = pvec.z();
       pcl_send.push_back(ap);
     }
-    pub_pl_func(pcl_send, pub_scan);
-    
+    pub_pl_func(pcl_send, pub_scan, x_curr.t);
+    }
+
     Eigen::Vector3d pcurr = x_curr.p;
 
     PointType ap;
@@ -198,7 +61,7 @@ public:
   void pub_localmap(int mgsize, int cur_session, vector<PVecPtr> &pvec_buf, vector<IMUST> &x_buf, pcl::PointCloud<PointType> &pcl_path, int win_base, int win_count)
   {
     pcl::PointCloud<PointType> pcl_send;
-    for(int i=0; i<mgsize; i++)
+    if(wanted(pub_cmap)) for(int i=0; i<mgsize; i++)
     {
       for(int j=0; j<pvec_buf[i]->size(); j+=3)
       {
@@ -222,11 +85,12 @@ public:
     }
 
     pub_pl_func(pcl_path, pub_curr_path);
-    pub_pl_func(pcl_send, pub_cmap);
+    pub_pl_func(pcl_send, pub_cmap, x_buf[mgsize-1].t);
   }
 
   void pub_global_path(vector<vector<ScanPose*>*> &relc_bl_buf, PubCloud &pub_relc, vector<int> &ids)
   {
+    if(!wanted(pub_relc)) return;
     pcl::PointCloud<pcl::PointXYZI> pl;
     pcl::PointXYZI pp;
     int idsize = ids.size();
@@ -245,6 +109,7 @@ public:
 
   void pub_globalmap(vector<vector<Keyframe*>*> &relc_submaps, vector<int> &ids, PubCloud &pub)
   {
+    if(!wanted(pub)) return;
     pcl::PointCloud<pcl::PointXYZI> pl;
     pub_pl_func(pl, pub);
     pcl::PointXYZI pp;
@@ -279,7 +144,7 @@ public:
         if(pl.size() > interval_size)
         {
           pub_pl_func(pl, pub);
-          sleep(0.05);
+          std::this_thread::sleep_for(std::chrono::duration<double>(0.05));
           pl.clear();
         }
       }
@@ -305,16 +170,15 @@ public:
     {
       pcl::PointXYZI ap;
       ap.x = pw.pnt[0]; ap.y = pw.pnt[1]; ap.z = pw.pnt[2];
-      ap.intensity = pw.intensity;
       pl_save.push_back(ap);
     }
     string pcdname = savename + "/" + to_string(count) + ".pcd";
-    pcl::io::savePCDFileBinary(pcdname, pl_save); 
+    pcl::io::savePCDFileBinary(pcdname, pl_save);
   }
 
   void save_pose(vector<ScanPose*> &bbuf, string &fname, string posename, string &savepath)
   {
-    if(bbuf.size() < 100) return;
+    if(bbuf.empty()) return;
     int topsize = bbuf.size();
 
     ofstream posfile(savepath + fname + posename);
@@ -353,7 +217,7 @@ public:
         stringstream ss(lineStr);
         while(ss >> str)
           sts.push_back(str);
-        
+
         int mp[2] = {-1, -1};
         for(int i=0; i<2; i++)
         for(int j=0; j<fnames.size(); j++)
@@ -367,7 +231,7 @@ public:
         {
           int id1 = stoi(sts[2]);
           int id2 = stoi(sts[3]);
-          Eigen::Vector3d v3; 
+          Eigen::Vector3d v3;
           v3 << stod(sts[4]), stod(sts[5]), stod(sts[6]);
           Eigen::Quaterniond qq(stod(sts[10]), stod(sts[7]), stod(sts[8]), stod(sts[9]));
           Eigen::Matrix3d rot(qq.matrix());
@@ -427,7 +291,7 @@ public:
       vector<string> strs;
       while(getline(ss2, str, ':'))
         strs.push_back(str);
-      
+
       if(strs.size() != 2)
       {
         printf("previous map name wrong\n");
@@ -449,6 +313,7 @@ public:
     get_param<int>(n, "Loop/acsize", acsize, 10);
     get_param<int>(n, "Loop/mgsize", mgsize, 5);
 
+    if(acsize<1 || mgsize<1 || mgsize>acsize) throw std::invalid_argument("Invalid previous-map grouping");
     for(int fn=0; fn<fnames.size() && rclcpp::ok(); fn++)
     {
       string fname = savepath + fnames[fn];
@@ -476,10 +341,10 @@ public:
 
         xxbuf.push_back(xc);
         plbuf.push_back(pl_tem);
-        
+
         if(xxbuf.size() < win_size)
           continue;
-        
+
         pl_lc.clear();
         Keyframe *smp = new Keyframe(xc);
         smp->id = i;
@@ -503,13 +368,13 @@ public:
         for(PointType &pp: pl_lc.points)
           smp->plptr->push_back(pp);
         keyframes_tem->push_back(smp);
-        
+
         for(int j=0; j<win_size; j++)
         {
           plbuf.pop_front(); xxbuf.pop_front();
         }
       }
-      
+
       cout << "Generating BTC descriptors..." << "\n";
 
       int subsize = keyframes_tem->size();
@@ -543,6 +408,7 @@ public:
     }
 
     vector<int> ids_all;
+    if(acsize<1 || mgsize<1 || mgsize>acsize) throw std::invalid_argument("Invalid previous-map grouping");
     for(int fn=0; fn<fnames.size() && rclcpp::ok(); fn++)
       ids_all.push_back(fn);
 
@@ -585,7 +451,7 @@ public:
 
     printf("All the maps are loaded\n");
   }
-  
+
 };
 
 class Initialization
@@ -604,9 +470,10 @@ public:
     Eigen::Vector3d n1(0, 0, 1);
     if(n0[2] < 0)
       n1[2] = -1;
-    
+
     Eigen::Vector3d rotvec = n0.cross(n1);
     double rnorm = rotvec.norm();
+    if(rnorm == 0.0) return;  // already aligned
     rotvec = rotvec / rnorm;
 
     Eigen::AngleAxisd angaxis(asin(rnorm), rotvec);
@@ -635,12 +502,12 @@ public:
     {
       sensor_msgs::msg::Imu &head = **(it_imu-1);
       sensor_msgs::msg::Imu &tail = **(it_imu);
-      
-      angvel_avr << 0.5*(head.angular_velocity.x + tail.angular_velocity.x), 
-                    0.5*(head.angular_velocity.y + tail.angular_velocity.y), 
+
+      angvel_avr << 0.5*(head.angular_velocity.x + tail.angular_velocity.x),
+                    0.5*(head.angular_velocity.y + tail.angular_velocity.y),
                     0.5*(head.angular_velocity.z + tail.angular_velocity.z);
-      acc_avr << 0.5*(head.linear_acceleration.x + tail.linear_acceleration.x), 
-                 0.5*(head.linear_acceleration.y + tail.linear_acceleration.y), 
+      acc_avr << 0.5*(head.linear_acceleration.x + tail.linear_acceleration.x),
+                 0.5*(head.linear_acceleration.y + tail.linear_acceleration.y),
                  0.5*(head.linear_acceleration.z + tail.linear_acceleration.z);
 
       angvel_avr -= xc.bg;
@@ -665,7 +532,6 @@ public:
       for(PointType &ap: pl.points)
       {
         pv.pnt << ap.x, ap.y, ap.z;
-        pv.intensity = ap.intensity;
         pv.pnt = extrin_para.R * pv.pnt + extrin_para.p;
         pvec.push_back(pv);
       }
@@ -693,7 +559,6 @@ public:
         Eigen::Vector3d P_compensate = xc.R.transpose() * (R_i * (extrin_para.R * P_i + extrin_para.p) + T_ei);
 
         pv.pnt = P_compensate;
-        pv.intensity = it_pcl->intensity;
         pvec.push_back(pv);
         if(it_pcl == pl.begin()) break;
       }
@@ -812,10 +677,6 @@ public:
 
     x_curr = x_buf[win_size - 1];
     double gnm = x_curr.g.norm();
-    // Reject a first init whose estimated gravity magnitude is off (|g| should
-    // be ~9.8). On this bag the robot is already moving at t=0, so the first
-    // 10-scan window estimates |g| ~11; this correctly triggers a system_reset()
-    // which re-inits gravity from mean_acc and retries successfully.
     if(is_degrade || gnm < 9.6 || gnm > 10.0)
     {
       converge_flag = 0;
@@ -844,6 +705,7 @@ public:
     printf("init time: %lf\n", t1 - t0);
 
     // align_gravity(x_buf);
+    if(wanted(pub_init)) {
     pcl::PointCloud<PointType> pcl_send; PointType pt;
     for(int i=0; i<win_size; i++)
     for(pointVar &pv: *pvec_buf[i])
@@ -853,95 +715,9 @@ public:
       pcl_send.push_back(pt);
     }
     pub_pl_func(pcl_send, pub_init);
+    }
 
     return converge_flag;
-  }
-
-  // PV-LIO-style stationary initialization (General.static_init). The robot
-  // is standing still, so gravity comes from the accelerometer average
-  // (direction only, magnitude fixed at G_m_s2), the gyro bias from the gyro
-  // average, and the window poses are the exact standstill. No motion BA and
-  // no degeneracy/|g| gate: a sit-pose start seeing mostly floor must still
-  // initialize. align_gravity then yields a gravity-aligned world with zero
-  // yaw, so the start orientation is the pure body tilt.
-  int static_init(vector<pcl::PointCloud<PointType>::Ptr> &pl_origs, vector<deque<sensor_msgs::msg::Imu::SharedPtr>> &vec_imus, vector<double> &beg_times, LidarFactor &voxhess, vector<IMUST> &x_buf, unordered_map<VOXEL_LOC, OctoTree*> &surf_map, unordered_map<VOXEL_LOC, OctoTree*> &surf_map_slide, vector<PVecPtr> &pvec_buf, int win_size, vector<vector<SlideWindow*>> &sws, IMUST &x_curr, deque<IMU_PRE*> &imu_pre_buf, IMUST &extrin_para, const Eigen::Vector3d &mean_acc, const Eigen::Vector3d &mean_gyr)
-  {
-    double t0 = get_time_sec();
-
-    for(int i=0; i<win_size; i++)
-    {
-      x_buf[i].R.setIdentity();
-      x_buf[i].p.setZero();
-      x_buf[i].v.setZero();
-      x_buf[i].ba.setZero();
-      x_buf[i].bg = mean_gyr;
-      x_buf[i].g = -mean_acc / mean_acc.norm() * G_m_s2;
-    }
-    align_gravity(x_buf);
-
-    // Defensive: mirror motion_init's map clearing (surf_map is normally
-    // empty here; after a prior failed attempt system_reset already cleared).
-    {
-      vector<OctoTree*> octos;
-      for(auto iter=surf_map.begin(); iter!=surf_map.end(); ++iter)
-      {
-        iter->second->tras_ptr(octos);
-        iter->second->clear_slwd(sws[0]);
-        delete iter->second;
-      }
-      for(int i=0; i<octos.size(); i++)
-        delete octos[i];
-      surf_map.clear(); surf_map_slide.clear();
-    }
-
-    // Single map-build pass, mirroring motion_init's converged iteration.
-    PLV(3) pwld;
-    for(int i=0; i<win_size; i++)
-    {
-      pwld.clear();
-      pvec_buf[i]->clear();
-      int l = i==0 ? i : i - 1;
-      motion_blur(*pl_origs[i], *pvec_buf[i], x_buf[i], x_buf[l], vec_imus[i], beg_times[i], extrin_para);
-      for(pointVar &pv: *pvec_buf[i])
-        calcBodyVar(pv.pnt, dept_err, beam_err, pv.var);
-      pvec_update(pvec_buf[i], x_buf[i], pwld);
-      cut_voxel(surf_map, pvec_buf[i], i, surf_map_slide, win_size, pwld, sws[0]);
-    }
-    voxhess.clear(); voxhess.win_size = win_size;
-    for(auto iter=surf_map.begin(); iter!=surf_map.end(); ++iter)
-    {
-      iter->second->recut(win_size, x_buf, sws[0]);
-      iter->second->tras_opt(voxhess);
-    }
-
-    // Preintegrations were built with zero gyro bias; rebuild with the estimate.
-    for(int i=0; i<imu_pre_buf.size(); i++)
-      delete imu_pre_buf[i];
-    imu_pre_buf.clear();
-    for(int i=1; i<win_size; i++)
-    {
-      imu_pre_buf.push_back(new IMU_PRE(x_buf[i-1].bg, x_buf[i-1].ba));
-      imu_pre_buf.back()->push_imu(vec_imus[i]);
-    }
-
-    x_curr = x_buf[win_size - 1];
-    double tilt = acos(std::min(1.0, fabs(x_curr.R(2,2)))) * 57.29578;
-    printf("static init done: tilt %.2f deg, bg (%.4f %.4f %.4f), time %.3lf\n",
-           tilt, x_curr.bg[0], x_curr.bg[1], x_curr.bg[2], get_time_sec() - t0);
-
-    pl_origs.clear(); vec_imus.clear(); beg_times.clear();
-
-    pcl::PointCloud<PointType> pcl_send; PointType pt;
-    for(int i=0; i<win_size; i++)
-    for(pointVar &pv: *pvec_buf[i])
-    {
-      Eigen::Vector3d vv = x_buf[i].R * pv.pnt + x_buf[i].p;
-      pt.x = vv[0]; pt.y = vv[1]; pt.z = vv[2];
-      pcl_send.push_back(pt);
-    }
-    pub_pl_func(pcl_send, pub_init);
-
-    return 1;
   }
 
 };
@@ -966,45 +742,31 @@ public:
   mutex mtx_loop;
   deque<ScanPose*> buf_lba2loop, buf_lba2loop_tem;
   vector<Keyframe*> *keyframes;
-  int loop_detect = 0;
+  std::atomic<int> loop_detect{0};
   unordered_map<VOXEL_LOC, OctoTree*> map_loop;
   IMUST dx;
   pcl::PointCloud<PointType>::Ptr pl_kdmap;
   pcl::KdTreeFLANN<PointType> kd_keyframes;
-  int history_kfsize = 0;
+  std::atomic<int> history_kfsize{0};
   vector<OctoTree*> octos_release;
-  int reset_flag = 0;
-  int g_update = 0;
+  std::atomic<int> reset_flag{0};
+  std::atomic<int> g_update{0};
   int thread_num = 5;
   int degrade_bound = 10;
 
-  // Hybrid LIO/LO fallback: enable_lo_fallback and imu_gap_thresh live at
-  // namespace scope (voxelslam.hpp) because sync_packages() reads them; only
-  // lo_max_gap is used solely in this class.
-  double lo_max_gap = 5.0;   // s; an IMU gap longer than this should end in a reset
-
   vector<vector<ScanPose*>*> multimap_scanPoses;
   vector<vector<Keyframe*>*> multimap_keyframes;
-  volatile int gba_flag = 0;
+  std::atomic<int> gba_flag{0};
+  std::atomic<bool> loop_done{false}, sessions_ready{false}, gba_stopped{false};
   int gba_size = 0;
   vector<int> cnct_map;
   mutex mtx_keyframe;
   PGO_Edges gba_edges1, gba_edges2;
-  bool is_finish = false;
+  std::atomic<bool> is_finish{false};
 
   vector<string> sessionNames;
   string bagname, savepath;
   int is_save_map;
-
-  // Traversability keyframe export: scanPoses indices published as additions.
-  // Written by thd_loop_closure (addition site), read by loop_update() in the
-  // odometry thread (update site) — guarded by mtx_trav (the loop_detect flag
-  // already keeps the two phases from overlapping, the mutex makes it safe
-  // regardless).
-  vector<size_t> trav_added_ids;
-  Eigen::Vector3d trav_last_pos;
-  bool trav_has_last = false;
-  mutex mtx_trav;
 
   VOXEL_SLAM(rclcpp::Node::SharedPtr n)
   {
@@ -1012,7 +774,8 @@ public:
     vector<double> vecR(9), vecT(3);
     scanPoses = new vector<ScanPose*>();
     keyframes = new vector<Keyframe*>();
-    
+
+    n->declare_parameter<bool>("finish",false);
     string lid_topic, imu_topic;
     get_param<string>(n, "General/lid_topic", lid_topic, "/livox/lidar");
     get_param<string>(n, "General/imu_topic", imu_topic, "/livox/imu");
@@ -1025,28 +788,18 @@ public:
     get_param<vector<double>>(n, "General/extrinsic_rota", vecR, vector<double>());
     get_param<int>(n, "General/is_save_map", is_save_map, 0);
 
-    // Output frame names + optional odometry topic (for nav2 / TF-tree integration).
-    // Defaults reproduce the original standalone behaviour.
-    get_param<string>(n, "General/world_frame", g_world_frame, string("camera_init"));
-    get_param<string>(n, "General/body_frame", g_body_frame, string("aft_mapped"));
-    get_param<string>(n, "General/odom_topic", g_odom_topic, string(""));
-    // Non-empty enables the REP-105 split (see pub_odom_func).
-    get_param<string>(n, "General/odom_frame", g_odom_frame, string(""));
-    // Seconds the /slam_degenerate flag stays "degenerate" after a reset.
-    get_param<double>(n, "General/degen_grace", g_degen_grace, 3.0);
-    // PV-LIO-style stationary initialization (see voxelslam.hpp).
-    get_param<bool>(n, "General/static_init", g_static_init, false);
-    // Keyframe export for the traversability_mapping library (default off).
-    get_param<bool>(n, "General/pub_trav_keyframes", g_pub_trav, false);
-    get_param<double>(n, "General/trav_kf_dist", g_trav_kf_dist, 0.5);
-
+    get_param<double>(n,"Sync/max_imu_gap_s",max_imu_gap_s,0.02);
+    get_param<double>(n,"Sync/max_scan_s",max_scan_s,0.11);
+    if(vecT.size()!=3 || vecR.size()!=9 || feat.point_filter_num<=0 || !(feat.blind>=0) ||
+       !(max_imu_gap_s>0 && max_scan_s>0))
+      throw std::invalid_argument("Invalid extrinsic dimensions, sampling or timing");
     sub_imu = n->create_subscription<sensor_msgs::msg::Imu>(
-      imu_topic, rclcpp::QoS(rclcpp::KeepLast(5000)),
+      imu_topic, rclcpp::QoS(rclcpp::KeepLast(400)),
       [](const sensor_msgs::msg::Imu::ConstSharedPtr msg){ imu_handler(msg); });
     if(feat.lidar_type == LIVOX)
 #ifdef VOXELSLAM_WITH_LIVOX
       sub_pcl_livox = n->create_subscription<livox_ros_driver2::msg::CustomMsg>(
-        lid_topic, rclcpp::QoS(rclcpp::KeepLast(1000)),
+        lid_topic, rclcpp::QoS(rclcpp::KeepLast(10)),
         [](const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr msg){ pcl_handler(msg); });
 #else
     {
@@ -1058,7 +811,7 @@ public:
 #endif
     else
       sub_pcl = n->create_subscription<sensor_msgs::msg::PointCloud2>(
-        lid_topic, rclcpp::QoS(rclcpp::KeepLast(1000)),
+        lid_topic, rclcpp::QoS(rclcpp::KeepLast(10)),
         [](const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg){ pcl_handler(msg); });
     odom_ekf.imu_topic = imu_topic;
 
@@ -1072,34 +825,24 @@ public:
     get_param<double>(n, "Odometry/voxel_size", voxel_size, 1);
     get_param<double>(n, "Odometry/min_eigen_value", min_eigen_value, 0.0025);
     get_param<int>(n, "Odometry/degrade_bound", degrade_bound, 10);
-    // Let plane_update() initialize a plane that has none (see voxel_map.hpp).
-    // CHANGES SLAM OUTPUT. Off = stock behaviour.
-    get_param<bool>(n, "Odometry/fix_plane_init", fix_plane_init, false);
     get_param<int>(n, "Odometry/point_notime", point_notime, 0);
     odom_ekf.point_notime = point_notime;
-
-    // Hybrid LIO/LO fallback params (enable_lo_fallback and imu_gap_thresh are
-    // namespace-scope globals declared in voxelslam.hpp).
-    double lo_cov_gyr, lo_cov_acc;
-    get_param<bool>(n, "Odometry/enable_lo_fallback", enable_lo_fallback, true);
-    get_param<double>(n, "Odometry/imu_gap_thresh", imu_gap_thresh, 0.05);
-    get_param<double>(n, "Odometry/lo_max_gap", lo_max_gap, 5.0);
-    get_param<double>(n, "Odometry/lo_cov_gyr", lo_cov_gyr, 1.0);
-    get_param<double>(n, "Odometry/lo_cov_acc", lo_cov_acc, 1.0);
 
     feat.blind = feat.blind * feat.blind;
     odom_ekf.cov_gyr << cov_gyr, cov_gyr, cov_gyr;
     odom_ekf.cov_acc << cov_acc, cov_acc, cov_acc;
-    odom_ekf.cov_gyr_lo << lo_cov_gyr, lo_cov_gyr, lo_cov_gyr;
-    odom_ekf.cov_acc_lo << lo_cov_acc, lo_cov_acc, lo_cov_acc;
     odom_ekf.cov_bias_gyr << rand_walk_gyr, rand_walk_gyr, rand_walk_gyr;
     odom_ekf.cov_bias_acc << rand_walk_acc, rand_walk_acc, rand_walk_acc;
     odom_ekf.Lid_offset_to_IMU  << vecT[0], vecT[1], vecT[2];
     odom_ekf.Lid_rot_to_IMU << vecR[0], vecR[1], vecR[2],
                             vecR[3], vecR[4], vecR[5],
-                            vecR[6], vecR[7], vecR[8];                
+                            vecR[6], vecR[7], vecR[8];
     extrin_para.R = odom_ekf.Lid_rot_to_IMU;
     extrin_para.p = odom_ekf.Lid_offset_to_IMU;
+    if(!extrin_para.R.allFinite() || !extrin_para.p.allFinite() ||
+       !(extrin_para.R.transpose()*extrin_para.R).isApprox(Eigen::Matrix3d::Identity(),1e-6) ||
+       std::abs(extrin_para.R.determinant()-1)>1e-6)
+      throw std::invalid_argument("LiDAR-to-IMU extrinsic must be a rigid transform");
     min_point << 5, 5, 5, 5;
 
     get_param<int>(n, "LocalBA/win_size", win_size, 10);
@@ -1113,32 +856,28 @@ public:
     get_param<double>(n, "LocalBA/imu_coef", imu_coef, 1e-4);
     get_param<int>(n, "LocalBA/thread_num", thread_num, 5);
 
+    if(win_size<3 || max_layer<0 || max_layer>3 || thread_num<1 ||
+       plane_eigen_value_thre.size()<=size_t(max_layer) || !(down_size>0 && voxel_size>0) ||
+       !(imu_coef>0) || min_ba_point<1 || degrade_bound<0 ||
+       !std::all_of(plane_eigen_value_thre.begin(),plane_eigen_value_thre.end(),[](double v){return v>0;}))
+      throw std::invalid_argument("Invalid window, noise weight, voxel or layer configuration");
     for(double &iter: plane_eigen_value_thre) iter = 1.0 / iter;
     // for(double &iter: plane_eigen_value_thre) iter = 1.0 / iter;
 
     noiseMeas.setZero(); noiseWalk.setZero();
-    noiseMeas.diagonal() << cov_gyr, cov_gyr, cov_gyr, 
+    noiseMeas.diagonal() << cov_gyr, cov_gyr, cov_gyr,
                             cov_acc, cov_acc, cov_acc;
-    noiseWalk.diagonal() << 
-    rand_walk_gyr, rand_walk_gyr, rand_walk_gyr, 
+    noiseWalk.diagonal() <<
+    rand_walk_gyr, rand_walk_gyr, rand_walk_gyr,
     rand_walk_acc, rand_walk_acc, rand_walk_acc;
 
-    int ss = 0;
-    if(access((savepath+bagname+"/").c_str(), X_OK) == -1)
-    {
-      string cmd = "mkdir " + savepath + bagname + "/";
-      ss = system(cmd.c_str());
-    }
-    else
-      ss = -1;
 
-    if(ss != 0 && is_save_map == 1)
-    {
-      printf("The pointcloud will be saved in this run.\n");
-      printf("So please clear or rename the existed folder.\n"); 
-      exit(0);
-    }
-
+    if(savepath.empty()) throw std::invalid_argument("General.save_path must be set");
+    if(savepath.back()!='/') savepath+='/';
+    if(bagname.empty() || bagname=="." || bagname==".." || bagname.find('/')!=string::npos)
+      throw std::invalid_argument("Use a single session name");
+    if(is_save_map && !std::filesystem::create_directories(savepath+bagname))
+      throw std::runtime_error("Map session exists. Choose a new General.bagname");
     sws.resize(thread_num);
     cout << "bagname: " << bagname << endl;
   }
@@ -1159,7 +898,7 @@ public:
     vector<OctoTree*> octos;
     octos.resize(psize, nullptr);
 
-    Eigen::Matrix3d nnt; 
+    Eigen::Matrix3d nnt;
     Eigen::Matrix<double, DIM, DIM> cov_inv = x_curr.cov.inverse();
     for(int iterCount=0; iterCount<num_max_iter; iterCount++)
     {
@@ -1174,7 +913,7 @@ public:
       {
         pointVar &pv = pptr->at(i);
         Eigen::Matrix3d phat = hat(pv.pnt);
-        Eigen::Matrix3d var_world = x_curr.R * (pv.var + phat * rot_var * phat.transpose()) * x_curr.R.transpose() + tsl_var;
+        Eigen::Matrix3d var_world = x_curr.R * pv.var * x_curr.R.transpose() + phat * rot_var * phat.transpose() + tsl_var;
         Eigen::Vector3d wld = x_curr.R * pv.pnt + x_curr.p;
 
         double sigma_d = 0;
@@ -1221,11 +960,11 @@ public:
       EKF_stop_flg = false;
       flg_EKF_converged = false;
 
-      if ((rot_add.norm() * 57.3 < 0.01) && (tra_add.norm() * 100 < 0.015)) 
+      if ((rot_add.norm() * 57.3 < 0.01) && (tra_add.norm() * 100 < 0.015))
         flg_EKF_converged = true;
 
       if(flg_EKF_converged || ((rematch_num==0) && (iterCount==num_max_iter-2)))
-      {       
+      {
         rematch_num++;
       }
 
@@ -1289,41 +1028,32 @@ public:
 
     for(int iterCount=0; iterCount<num_max_iter; iterCount++)
     {
-      // Pass 1: (re)associate and collect the signed point-to-plane
-      // residuals, so outliers can be rejected against the residual
-      // DISTRIBUTION of this iteration rather than a fixed threshold.
-      vector<double> pd2s(psize, 0.0);
-      vector<double> res_stat; res_stat.reserve(psize);
+      Eigen::Matrix<double, 6, 6> HTH; HTH.setZero();
+      Eigen::Matrix<double, 6, 1> HTz; HTz.setZero();
+      int valid = 0;
       for(int i=0; i<psize; i++)
       {
         pointVar &pv = pptr->at(i);
+        Eigen::Matrix3d phat = hat(pv.pnt);
         Eigen::Vector3d wld = x_curr.R * pv.pnt + x_curr.p;
 
         if(refind)
         {
           PointType apx;
           apx.x = wld[0]; apx.y = wld[1]; apx.z = wld[2];
-          kd_map.nearestKSearch(apx, NMATCH, nearInd, sqdis);
-
-          // No genuine counterpart nearby: reject instead of borrowing a
-          // plane from elsewhere in the map (max_dis was unused upstream).
-          if(sqdis[NMATCH-1] > max_dis)
-          {
-            ds[i] = -1;
-            continue;
-          }
+          if(kd_map.nearestKSearch(apx, NMATCH, nearInd, sqdis) != NMATCH) continue;
 
           Eigen::Matrix<double, NMATCH, 3> A;
-          for(int k=0; k<NMATCH; k++)
+          for(int i=0; i<NMATCH; i++)
           {
-            PointType &pp = pl_tree->points[nearInd[k]];
-            A.row(k) << pp.x, pp.y, pp.z;
+            PointType &pp = pl_tree->points[nearInd[i]];
+            A.row(i) << pp.x, pp.y, pp.z;
           }
           Eigen::Vector3d direct = A.colPivHouseholderQr().solve(b);
           bool check_flag = false;
-          for(int k=0; k<NMATCH; k++)
+          for(int i=0; i<NMATCH; i++)
           {
-            if(fabs(direct.dot(A.row(k)) + 1.0) > 0.1)
+            if(fabs(direct.dot(A.row(i)) + 1.0) > 0.1)
               check_flag = true;
           }
 
@@ -1341,47 +1071,15 @@ public:
 
         if(ds[i] >= 0)
         {
-          pd2s[i] = directs[i].dot(wld) + ds[i];
-          res_stat.push_back(pd2s[i]);
+          double pd2 = directs[i].dot(wld) + ds[i];
+          Eigen::Matrix<double, 6, 1> jac_s;
+          jac_s.head(3) = phat * x_curr.R.transpose() * directs[i];
+          jac_s.tail(3) = directs[i];
+
+          HTH += jac_s * jac_s.transpose();
+          HTz += jac_s * (-pd2);
+          valid++;
         }
-      }
-
-      // Robust scale from median + MAD (needs enough samples to be
-      // meaningful; the 0.02 m floor stops over-rejection on clean scenes).
-      double med = 0.0, sigma = 0.05;
-      if(res_stat.size() > 50)
-      {
-        size_t mid = res_stat.size() / 2;
-        nth_element(res_stat.begin(), res_stat.begin()+mid, res_stat.end());
-        med = res_stat[mid];
-        vector<double> devs; devs.reserve(res_stat.size());
-        for(double r: res_stat) devs.push_back(fabs(r - med));
-        nth_element(devs.begin(), devs.begin()+mid, devs.end());
-        sigma = max(1.4826 * devs[mid], 0.02);
-      }
-      const double gate_stat = 3.0 * sigma;   // hard statistical rejection
-      const double huber_k = 1.345 * sigma;   // Huber transition point
-
-      // Pass 2: accumulate with the statistical gate + Huber weights.
-      Eigen::Matrix<double, 6, 6> HTH; HTH.setZero();
-      Eigen::Matrix<double, 6, 1> HTz; HTz.setZero();
-      int valid = 0;
-      for(int i=0; i<psize; i++)
-      {
-        if(ds[i] < 0) continue;
-        double rc = fabs(pd2s[i] - med);
-        if(rc > gate_stat) continue;                    // statistical outlier
-        double w = rc > huber_k ? huber_k / rc : 1.0;   // robust down-weight
-
-        pointVar &pv = pptr->at(i);
-        Eigen::Matrix3d phat = hat(pv.pnt);
-        Eigen::Matrix<double, 6, 1> jac_s;
-        jac_s.head(3) = phat * x_curr.R.transpose() * directs[i];
-        jac_s.tail(3) = directs[i];
-
-        HTH += w * jac_s * jac_s.transpose();
-        HTz += w * jac_s * (-pd2s[i]);
-        valid++;
       }
 
       H_T_H.block<6, 6>(0, 0) = HTH;
@@ -1449,7 +1147,7 @@ public:
     int blsize = scanPoses->size();
     PointType ap = pcl_path[0];
     pcl_path.clear();
-    
+
     for(int i=0; i<blsize; i++)
     {
       ap.x = scanPoses->at(i)->x.p[0];
@@ -1466,7 +1164,7 @@ public:
       ap.z = bl->x.p[2];
       pcl_path.push_back(ap);
     }
-    
+
     for(int i=0; i<win_count; i++)
     {
       IMUST &x = x_buf[i];
@@ -1487,48 +1185,6 @@ public:
     x_curr.v = dx.R * x_curr.v;
     x_curr.g = x_buf[win_count-1].g;
 
-    // REP-105 experiment: fold this closure's correction into the map->odom
-    // accumulator (keeps the continuous path/odometry jump-free). The LIVE
-    // pose jump is exactly dx (x_curr above), so this preserves continuity.
-    // Runs on the odometry thread, same as pub_odom_func — no lock needed.
-    {
-      Eigen::Isometry3d T_dx = Eigen::Isometry3d::Identity();
-      T_dx.linear() = dx.R;
-      T_dx.translation() = dx.p;
-      g_T_map_odom = T_dx * g_T_map_odom;
-    }
-    // Rebuild the corrected observation path from the same corrected pose
-    // sources /map_path uses (scanPoses + pending LBA tail + sliding window).
-    // NOT a rigid dx shift of the old buffer: GTSAM distributes the loop
-    // correction along the trajectory, so history changes SHAPE, and only a
-    // rebuild reflects that. Decimate by 5 to match the live append rate.
-    {
-      g_path_corrected.poses.clear();
-      auto add_corr = [](const IMUST &x)
-      {
-        geometry_msgs::msg::PoseStamped ps;
-        ps.header.frame_id = g_world_frame;
-        ps.header.stamp = rclcpp::Time(static_cast<int64_t>(x.t * 1e9));
-        ps.pose.position.x = x.p[0];
-        ps.pose.position.y = x.p[1];
-        ps.pose.position.z = x.p[2];
-        Eigen::Quaterniond q(x.R);
-        q.normalize();
-        ps.pose.orientation.w = q.w();
-        ps.pose.orientation.x = q.x();
-        ps.pose.orientation.y = q.y();
-        ps.pose.orientation.z = q.z();
-        g_path_corrected.poses.push_back(ps);
-      };
-      for(int i=0; i<blsize; i+=5)
-        add_corr(scanPoses->at(i)->x);
-      int k = 0;
-      for(ScanPose *bl: buf_lba2loop)
-        if(k++ % 5 == 0) add_corr(bl->x);
-      for(int i=0; i<win_count; i+=5)
-        add_corr(x_buf[i]);
-    }
-    
     for(int i=0; i<win_size; i++)
       mp[i] = i;
 
@@ -1540,7 +1196,7 @@ public:
         pv.pnt = xx.R * pv.pnt + xx.p;
       cut_voxel(surf_map, pvec_tem, win_size, 0);
     }
-    
+
     PLV(3) pwld;
     for(int i=0; i<win_count; i++)
     {
@@ -1554,23 +1210,6 @@ public:
       iter->second->recut(win_count, x_buf, sws[0]);
 
     if(g_update == 1) g_update = 2;
-    // Corrected trajectory (incl. pending keyframes) after the loop closure:
-    // stamps are unchanged, poses moved -> consumers re-anchor and re-render.
-    pub_kf_path_func(*scanPoses, buf_lba2loop);
-    // Corrected poses for the exported traversability keyframes (only ids
-    // that were actually added; unknown ids would confuse the library).
-    if(g_pub_trav && pub_trav_upd)
-    {
-      traversability_msgs::msg::KeyFrameUpdates upd;
-      mtx_trav.lock();
-      upd.keyframes.reserve(trav_added_ids.size());
-      for(size_t id : trav_added_ids)
-        if(id < scanPoses->size())
-          upd.keyframes.push_back(make_trav_kf(id, (*scanPoses)[id]->x));
-      mtx_trav.unlock();
-      if(!upd.keyframes.empty())
-        pub_trav_upd->publish(upd);
-    }
     loop_detect = 0;
     double t2 = get_time_sec();
     printf("loop head: %lf %zu\n", t2 - t1, sws[0].size());
@@ -1580,6 +1219,8 @@ public:
   void keyframe_loading(double jour)
   {
     if(history_kfsize <= 0) return;
+    std::lock_guard<std::mutex> map_lock(mtx_keyframe);
+    if(history_kfsize <= 0 || loop_detect) return;
     double tt1 = get_time_sec();
     PointType ap_curr;
     ap_curr.x = x_curr.p[0];
@@ -1615,7 +1256,7 @@ public:
         break;
       }
     }
-    
+
   }
 
   int initialization(deque<sensor_msgs::msg::Imu::SharedPtr> &imus, Eigen::MatrixXd &hess, LidarFactor &voxhess, PLV(3) &pwld, pcl::PointCloud<PointType>::Ptr pcl_curr)
@@ -1669,40 +1310,6 @@ public:
     int is_success = 0;
     if(win_count >= win_size)
     {
-      // PV-LIO-style static initialization when enabled and the IMU window
-      // shows the robot standing still (see Initialization::static_init).
-      if(g_static_init)
-      {
-        Eigen::Vector3d am(0, 0, 0), gm(0, 0, 0);
-        int n = 0;
-        for(auto &dq: vec_imus)
-          for(auto &im: dq)
-          {
-            am += Eigen::Vector3d(im->linear_acceleration.x, im->linear_acceleration.y, im->linear_acceleration.z);
-            gm += Eigen::Vector3d(im->angular_velocity.x, im->angular_velocity.y, im->angular_velocity.z);
-            n++;
-          }
-        if(n >= 20)
-        {
-          am /= n; gm /= n;
-          double asq = 0, gsq = 0;
-          for(auto &dq: vec_imus)
-            for(auto &im: dq)
-            {
-              asq += (Eigen::Vector3d(im->linear_acceleration.x, im->linear_acceleration.y, im->linear_acceleration.z) - am).squaredNorm();
-              gsq += (Eigen::Vector3d(im->angular_velocity.x, im->angular_velocity.y, im->angular_velocity.z) - gm).squaredNorm();
-            }
-          double acc_std = sqrt(asq / n), gyr_std = sqrt(gsq / n);
-          if(acc_std < 0.02 * am.norm() && gyr_std < 0.02)
-          {
-            printf("static init: stationary window (acc_std %.4f, gyr_std %.4f, n %d)\n", acc_std, gyr_std, n);
-            Initialization::instance().static_init(pl_origs, vec_imus, beg_times, voxhess, x_buf, surf_map, surf_map_slide, pvec_buf, win_size, sws, x_curr, imu_pre_buf, extrin_para, am, gm);
-            return 1;
-          }
-          printf("static init: window NOT stationary (acc_std %.4f, gyr_std %.4f) -> motion init\n", acc_std, gyr_std);
-        }
-      }
-
       is_success = Initialization::instance().motion_init(pl_origs, vec_imus, beg_times, &hess, voxhess, x_buf, surf_map, surf_map_slide, pvec_buf, win_size, sws, x_curr, imu_pre_buf, extrin_para);
 
       if(is_success == 0)
@@ -1714,11 +1321,6 @@ public:
 
   void system_reset(deque<sensor_msgs::msg::Imu::SharedPtr> &imus)
   {
-    // Remember when the reset happened (scan time, cleared by setZero below)
-    // so the /slam_degenerate flag covers the post-reset settling window.
-    if(x_curr.t > 0)
-      g_last_reset_time = x_curr.t;
-    g_reset_pending = true;
     for(auto iter=surf_map.begin(); iter!=surf_map.end(); iter++)
     {
       iter->second->tras_ptr(octos_release);
@@ -1728,19 +1330,11 @@ public:
     surf_map.clear(); surf_map_slide.clear();
 
     x_curr.setZero();
-    // Start at the origin. The old value (0,0,30) teleported the map +30 m in Z
-    // on every reset; the voxel hashing already floors negative coords
-    // (voxel_map.hpp), so no positive-coordinate offset is needed.
-    x_curr.p = Eigen::Vector3d(0, 0, 0);
+    x_curr.p = Eigen::Vector3d(0, 0, 30);
     odom_ekf.mean_acc.setZero();
     odom_ekf.init_num = 0;
-    // Guard against an empty IMU deque (an LO scan carries no IMU). IMU_init
-    // dereferences imus.back(), so only re-seed gravity when IMU is present.
-    if(!imus.empty())
-    {
-      odom_ekf.IMU_init(imus);
-      x_curr.g = -odom_ekf.mean_acc * imupre_scale_gravity;
-    }
+    odom_ekf.IMU_init(imus);
+    x_curr.g = -odom_ekf.mean_acc * imupre_scale_gravity;
 
     for(int i=0; i<imu_pre_buf.size(); i++)
       delete imu_pre_buf[i];
@@ -1751,6 +1345,7 @@ public:
       mp[i] = i;
     win_base = 0; win_count = 0; pcl_path.clear();
     pub_pl_func(pcl_path, pub_cmap);
+    report_status("reset",true);
     RCLCPP_WARN(g_node->get_logger(), "Reset");
   }
 
@@ -1773,8 +1368,9 @@ public:
     // return;
 
     int thd_num = thread_num;
+    if(feat_map.size()<size_t(thd_num)) return;
     vector<vector<OctoTree*>*> octs;
-    for(int i=0; i<thd_num; i++) 
+    for(int i=0; i<thd_num; i++)
       octs.push_back(new vector<OctoTree*>());
 
     int g_size = feat_map.size();
@@ -1802,7 +1398,7 @@ public:
     {
       mthreads[i] = new thread(margi_func, win_count, octs[i], xs, ref(voxopt));
     }
-    
+
     for(int i=0; i<thd_num; i++)
     {
       if(i == 0)
@@ -1910,26 +1506,24 @@ public:
     LidarFactor voxhess(win_size);
     const int mgsize = 1;
     Eigen::MatrixXd hess;
-    // Hybrid LIO/LO mode state: was_lo tracks the previous scan's mode (for
-    // park/restore edge detection); prev_lo_scan gates the BA factor for the
-    // interval that ENDS at this scan.
-    bool lo_scan = false, was_lo = false, prev_lo_scan = false;
     while(rclcpp::ok())
     {
-      // Subscriptions are serviced by the executor spinning in main().
+      if(!sessions_ready || reset_flag) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2)); continue;
+      }
       if(loop_detect == 1)
       {
         loop_update(); last_pos = x_curr.p; jour = 0;
       }
-      
-      get_param<bool>(n, "finish", is_finish, false);
+
+      if(n->get_parameter("finish").as_bool()) is_finish=true;
       if(is_finish)
       {
         break;
       }
 
       deque<sensor_msgs::msg::Imu::SharedPtr> imus;
-      if(!sync_packages(pcl_curr, imus, odom_ekf, lo_scan))
+      if(!sync_packages(pcl_curr, imus, odom_ekf))
       {
         if(octos_release.size() != 0)
         {
@@ -1977,7 +1571,7 @@ public:
           malloc_trim(0);
         }
 
-        sleep(0.001);
+        std::this_thread::sleep_for(std::chrono::duration<double>(0.001));
         continue;
       }
 
@@ -1995,24 +1589,13 @@ public:
 
       if(motion_init_flag)
       {
-        // Whole (re-)initialization window is untrustworthy for consumers:
-        // flag every scan we swallow here as degenerate (stamp = last IMU).
-        if(pub_degen && !imus.empty())
-        {
-          std_msgs::msg::Header flag;
-          flag.stamp = imus.back()->header.stamp;
-          flag.frame_id = "degenerate";
-          pub_degen->publish(flag);
-        }
-
+        report_status("initializing");
         int init = initialization(imus, hess, voxhess, pwld, pcl_curr);
 
         if(init == 1)
         {
           motion_init_flag = 0;
-          // The front-end has completed one successful initialization; from now
-          // on sync_packages() may release LiDAR-only scans on an IMU gap.
-          sys_init_done = true;
+          report_status("initialized");
         }
         else
         {
@@ -2023,33 +1606,8 @@ public:
       }
       else
       {
-        // LIO/LO mode transitions (edge-detected against the previous scan).
-        if(lo_scan && !was_lo)
-        {
-          // LIO -> LO: park real bg/ba/g + cov, seed omega with the averaged
-          // pre-gap gyro, set the omega prior and freeze the accel bias.
-          odom_ekf.park_and_enter_lo(x_curr, odom_ekf.last_frame_mean_gyr);
-        }
-        else if(!lo_scan && was_lo)
-        {
-          // LO -> LIO: restore bg/ba/g + marginal cov, zero stale bias
-          // cross-cov, inflate velocity cov. The fresh IMU_PRE for the first
-          // post-gap interval is rebuilt below from the restored biases.
-          odom_ekf.restore_and_exit_lo(x_curr);
-        }
-
-        // Prediction / deskew.
-        if(lo_scan)
-        {
-          // LiDAR-only constant-velocity predictor (holds omega in bg, velocity
-          // in v). No IMU consumed.
-          odom_ekf.cv_motion_blur(x_curr, *pcl_curr, odom_ekf.pcl_beg_time, odom_ekf.pcl_end_time);
-        }
-        else
-        {
-          if(odom_ekf.process(x_curr, *pcl_curr, imus) == 0)
-            continue;
-        }
+        if(odom_ekf.process(x_curr, *pcl_curr, imus) == 0)
+          continue;
 
         pcl::PointCloud<PointType> pl_down = *pcl_curr;
         down_sampling_voxel(pl_down, down_size);
@@ -2070,31 +1628,7 @@ public:
         else
           degrade_cnt++;
 
-        // Pose-health flag: degenerate while scan matching fails and during
-        // the post-reset grace window. Consumers match by scan stamp.
-        // Consumed outside the pub_degen block so the flag still clears if no
-        // publisher exists.
-        bool scan_reset = g_reset_pending;
-        g_reset_pending = false;
-        if(pub_degen)
-        {
-          std_msgs::msg::Header flag;
-          flag.stamp = rclcpp::Time(static_cast<int64_t>(x_curr.t * 1e9));
-          if(scan_reset)
-          {
-            // First scan after a reset: the odom world restarted; consumers
-            // must drop their odom-frame state ("reset" implies degenerate).
-            flag.frame_id = "reset";
-          }
-          else
-          {
-            flag.frame_id = (degrade_cnt > 0 ||
-                             x_curr.t - g_last_reset_time < g_degen_grace)
-                            ? "degenerate" : "ok";
-          }
-          pub_degen->publish(flag);
-        }
-
+        report_status(degrade_cnt>0 ? "degraded" : "tracking");
         pwld.clear();
         pvec_update(pptr, x_curr, pwld);
         ResultOutput::instance().pub_localtraj(pwld, jour, x_curr, sessionNames.size()-1, pcl_path);
@@ -2106,26 +1640,9 @@ public:
         pvec_buf.push_back(pptr);
         if(win_count > 1)
         {
-          // Push a REAL preintegration factor only when the interval between the
-          // previous scan and this one is fully IMU-covered: neither endpoint is
-          // an LO scan and IMU samples are present. Otherwise push nullptr; the
-          // sliding-window BA optimizers skip null factors (pose-only interval).
-          if(!lo_scan && !prev_lo_scan && !imus.empty())
-          {
-            imu_pre_buf.push_back(new IMU_PRE(x_buf[win_count-2].bg, x_buf[win_count-2].ba));
-            imu_pre_buf[win_count-2]->push_imu(imus);
-          }
-          else
-          {
-            imu_pre_buf.push_back(nullptr);
-          }
+          imu_pre_buf.push_back(new IMU_PRE(x_buf[win_count-2].bg, x_buf[win_count-2].ba));
+          imu_pre_buf[win_count-2]->push_imu(imus);
         }
-
-        // Advance the LIO/LO mode state for the next scan. Done here (after the
-        // factor push, before any continue) so it updates on every steady-state
-        // iteration.
-        prev_lo_scan = lo_scan;
-        was_lo = lo_scan;
 
         keyframe_loading(jour);
         voxhess.clear(); voxhess.win_size = win_size;
@@ -2137,7 +1654,7 @@ public:
         multi_recut(surf_map_slide, win_count, x_buf, voxhess, sws);
         t3 = get_time_sec();
 
-        if(degrade_cnt > degrade_bound && !lo_scan)
+        if(degrade_cnt > degrade_bound)
         {
           degrade_cnt = 0;
           system_reset(imus);
@@ -2159,7 +1676,7 @@ public:
       if(win_count >= win_size)
       {
         t4 = get_time_sec();
-        
+
         if(g_update == 2)
         {
           LI_BA_OptimizerGravity opt_lsv;
@@ -2227,17 +1744,15 @@ public:
           x_buf.pop_back();
           pvec_buf.pop_back();
 
-          // The front factor may be nullptr for a LiDAR-only interval; delete
-          // nullptr is a no-op but keep it explicit.
-          if(imu_pre_buf.front()) delete imu_pre_buf.front();
+          delete imu_pre_buf.front();
           imu_pre_buf.pop_front();
         }
 
         win_base += mgsize; win_count -= mgsize;
       }
-      
+
       double t_end = get_time_sec();
-      double mem = get_memory();
+
       // printf("%d: %.4lf: %.4lf %.4lf %.4lf %.4lf %.4lf %.2lfGb %.1lf\n", win_base+win_count, t_end-t0, t1-t0, t2-t1, t3-t2, t5-t4, t6-t5, mem, jour);
 
       // printf("%d: %lf %lf %lf\n", win_base + win_count, x_curr.p[0], x_curr.p[1], x_curr.p[2]);
@@ -2255,6 +1770,10 @@ public:
       delete octos[i];
     octos.clear();
 
+    for(auto *pre:imu_pre_buf) delete pre;
+    imu_pre_buf.clear();
+    for(auto *oc:octos_release) delete oc;
+    octos_release.clear();
     for(int i=0; i<sws[0].size(); i++)
       delete sws[0][i];
     sws[0].clear();
@@ -2271,7 +1790,7 @@ public:
     stepsizes.clear(); stepsizes.push_back(0);
     for(int i=0; i<ids.size(); i++)
       stepsizes.push_back(stepsizes.back() + multimap_scanPoses[ids[i]]->size());
-    
+
     for(int ii=0; ii<ids.size(); ii++)
     {
       int bsize = stepsizes[ii], id = ids[ii];
@@ -2322,7 +1841,7 @@ public:
         }
       }
     }
-    
+
   }
 
   // The main thread of loop clousre
@@ -2350,7 +1869,7 @@ public:
     FileReaderWriter::instance().previous_map_names(n, sessionNames, juds);
     FileReaderWriter::instance().pgo_edges_io(lp_edges, sessionNames, 0, savepath, bagname);
     FileReaderWriter::instance().previous_map_read(std_managers, multimap_scanPoses, multimap_keyframes, config_setting, lp_edges, n, sessionNames, juds, savepath, win_size);
-    
+
     STDescManager *std_manager = new STDescManager(config_setting);
     sessionNames.push_back(bagname);
     std_managers.push_back(std_manager);
@@ -2359,8 +1878,9 @@ public:
     juds.push_back(jud_default);
     vector<double> jours(std_managers.size(), 0);
 
+    sessions_ready=true;
     vector<int> relc_counts(std_managers.size(), prev_halt);
-    
+
     deque<ScanPose*> bl_local;
     Eigen::Matrix<double, 6, 1> v6_init, v6_fixd;
     v6_init << 1e-4, 1e-4, 1e-4, 1e-4, 1e-4, 1e-4;
@@ -2379,7 +1899,7 @@ public:
     {
       if(reset_flag == 1)
       {
-        reset_flag = 0;
+        std::unique_lock<std::mutex> reset_guard(mtx_keyframe);
         scanPoses->insert(scanPoses->end(), buf_lba2loop_tem.begin(), buf_lba2loop_tem.end());
         for(ScanPose *bl: buf_lba2loop_tem) bl->pvec = nullptr;
         buf_lba2loop_tem.clear();
@@ -2389,7 +1909,7 @@ public:
         scanPoses = new vector<ScanPose*>();
         multimap_scanPoses.push_back(scanPoses);
 
-        bl_local.clear(); buf_base = 0; 
+        bl_local.clear(); buf_base = 0;
         std_manager->config_setting_.skip_near_num_ = -(std_manager->plane_cloud_vec_.size()+10);
         std_manager = new STDescManager(config_setting);
         std_managers.push_back(std_manager);
@@ -2399,29 +1919,33 @@ public:
         jours.push_back(0);
 
         bagname = sessionNames.back();
-        string cmd = "mkdir " + savepath + bagname + "/";
-        int ss = system(cmd.c_str());
+        if(is_save_map && !std::filesystem::create_directories(savepath+bagname))
+          throw std::runtime_error("Map session already exists after reset");
 
         ResultOutput::instance().pub_global_path(multimap_scanPoses, pub_prev_path, ids);
         ResultOutput::instance().pub_globalmap(multimap_keyframes, ids, pub_pmap);
 
+        reset_guard.unlock();
+        reset_flag=0;
         initial.clear(); graph = gtsam::NonlinearFactorGraph();
-        ids.clear(); ids.push_back(std_managers.size()-1); 
+        ids.clear(); ids.push_back(std_managers.size()-1);
         stepsizes.clear(); stepsizes.push_back(0); stepsizes.push_back(0);
       }
 
-      if(is_finish && buf_lba2loop.empty())
+      bool queue_empty;
+      { std::lock_guard<std::mutex> guard(mtx_loop); queue_empty=buf_lba2loop.empty(); }
+      if(is_finish && queue_empty)
       {
         break;
       }
 
-      if(buf_lba2loop.empty() || loop_detect == 1)
+      if(queue_empty || (loop_detect == 1 && !is_finish))
       {
-        sleep(0.01); continue;
+        std::this_thread::sleep_for(std::chrono::duration<double>(0.01)); continue;
       }
       ScanPose *bl_head = nullptr;
       mtx_loop.lock();
-      if(!buf_lba2loop.empty()) 
+      if(!buf_lba2loop.empty())
       {
         bl_head = buf_lba2loop.front();
         buf_lba2loop.pop_front();
@@ -2431,27 +1955,6 @@ public:
 
       int cur_id = std_managers.size() - 1;
       scanPoses->push_back(bl_head);
-      // Settled-keyframe pose trajectory for external consumers (throttled).
-      if(scanPoses->size() % 5 == 0)
-        pub_kf_path_func(*scanPoses, {});
-      // Traversability keyframe addition (distance-throttled: the library
-      // keeps one point cloud in RAM per keyframe). kf_id = scanPoses index,
-      // so loop_update() can address the same keyframe with corrected poses.
-      if(g_pub_trav && pub_trav_add)
-      {
-        const Eigen::Vector3d p = bl_head->x.p;
-        if(!trav_has_last || (p - trav_last_pos).norm() >= g_trav_kf_dist)
-        {
-          traversability_msgs::msg::KeyFrameAdditions msg;
-          msg.keyframes.push_back(make_trav_kf(scanPoses->size() - 1, bl_head->x));
-          mtx_trav.lock();
-          trav_added_ids.push_back(scanPoses->size() - 1);
-          mtx_trav.unlock();
-          pub_trav_add->publish(msg);
-          trav_last_pos = p;
-          trav_has_last = true;
-        }
-      }
       bl_local.push_back(bl_head);
       IMUST xc = bl_head->x;
       gtsam::Pose3 pose3(gtsam::Rot3(xc.R), gtsam::Point3(xc.p));
@@ -2570,9 +2073,9 @@ public:
             else
             {
               for(int i=0; i<ids.size(); i++)
-                if(id == ids[i]) 
+                if(id == ids[i])
                   step = i;
-              
+
               printf("drift: %lf %lf\n", drift_p, jours[id]);
 
               if(step == -1)
@@ -2620,11 +2123,11 @@ public:
 
           }
         }
-        
+
       }
       for(int &it: relc_counts) it++;
       std_manager->AddSTDescs(stds_vec);
-  
+
       if(isGraph)
       {
         build_graph(initial, graph, cur_id, lp_edges, odom_noise, ids, stepsizes, 1);
@@ -2641,10 +2144,11 @@ public:
         for(int i=0; i<5; i++) isam.update();
         gtsam::Values results = isam.calculateEstimate();
         int resultsize = results.size();
-        
+
         IMUST x1 = scanPoses->at(buf_base-1)->x;
         int idsize = ids.size();
 
+        std::unique_lock<std::mutex> keyframe_guard(mtx_keyframe);
         history_kfsize = 0;
         for(int ii=0; ii<idsize; ii++)
         {
@@ -2655,19 +2159,17 @@ public:
             multimap_scanPoses[tip]->at(ord)->set_state(results.at(j).cast<gtsam::Pose3>());
           }
         }
-        mtx_keyframe.lock();
         for(int ii=0; ii<idsize; ii++)
         {
           int tip = ids[ii];
           for(Keyframe *kf: *multimap_keyframes[tip])
             kf->x0 = multimap_scanPoses[tip]->at(kf->id)->x;
         }
-        mtx_keyframe.unlock();
 
         initial.clear();
         for(int i=0; i<resultsize; i++)
           initial.insert(i, results.at(i).cast<gtsam::Pose3>());
-        
+
         IMUST x3 = scanPoses->at(buf_base-1)->x;
         dx.p = x3.p - x3.R * x1.R.transpose() * x1.p;
         dx.R = x3.R * x1.R.transpose();
@@ -2711,6 +2213,7 @@ public:
           history_kfsize = pl_kdmap->size();
         }
         loop_detect = 1;
+        keyframe_guard.unlock();
 
         vector<int> ids2 = ids; ids2.pop_back();
         ResultOutput::instance().pub_global_path(multimap_scanPoses, pub_prev_path, ids2);
@@ -2730,6 +2233,7 @@ public:
     {
       if(keyframes->empty())
       {
+        std::lock_guard<std::mutex> end_guard(mtx_keyframe);
         sessionNames.pop_back();
         std_managers.pop_back();
         multimap_scanPoses.pop_back();
@@ -2739,7 +2243,7 @@ public:
         relc_counts.pop_back();
       }
 
-      if(multimap_keyframes.empty()) 
+      if(multimap_keyframes.empty())
       {
         printf("no data\n"); return;
       }
@@ -2758,17 +2262,21 @@ public:
       FileReaderWriter::instance().pgo_edges_io(lp_edges, sessionNames, 1, savepath, bagname);
     }
 
+    loop_done=true;
+    while(!gba_stopped) std::this_thread::sleep_for(std::chrono::milliseconds(2));
     for(int i=0; i<multimap_scanPoses.size(); i++)
     {
       for(int j=0; j<multimap_scanPoses[i]->size(); j++)
         delete multimap_scanPoses[i]->at(j);
+      delete multimap_scanPoses[i];
     }
     for(int i=0; i<multimap_keyframes.size(); i++)
     {
       for(int j=0; j<multimap_keyframes[i]->size(); j++)
         delete multimap_keyframes[i]->at(j);
+      delete multimap_keyframes[i];
     }
-    
+
     malloc_trim(0);
   }
 
@@ -2787,8 +2295,9 @@ public:
     pub_pl_func(pl0, pub_scan);
 
     double t0 = get_time_sec();
-    while(gba_flag);
-    
+    while(gba_flag && rclcpp::ok()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    if(!rclcpp::ok()) return;
+
     for(PGO_Edge &edge: gba_edges1.edges)
     {
       vector<int> step(2);
@@ -2891,8 +2400,13 @@ public:
         xs.push_back(p_xs[i]);
       }
     }
-    
+
     int wdsize = smps.size();
+    if(!wdsize) return;
+    if(wdsize==1) {
+      if(plptr) *plptr=*smps[0]->plptr;
+      return; // no pair of poses to constrain
+    }
     Eigen::MatrixXd hess;
     vector<double> gba_eigen_value_array_orig = gba_eigen_value_array;
     double gba_min_eigen_value_orig = gba_min_eigen_value;
@@ -2923,6 +2437,10 @@ public:
       LidarFactor voxhess(wdsize);
       OctreeGBA_multi_recut(oct_map, voxhess, thread_num);
 
+      if(voxhess.plvec_voxels.empty()) {
+        RCLCPP_WARN(g_node->get_logger(),"No shared planes for this HBA batch");
+        hess.resize(0,0); break;
+      }
       Lidar_BA_Optimizer opt_lsv;
       opt_lsv.thd_num = thread_num;
       vector<double> resis;
@@ -2947,7 +2465,7 @@ public:
     gba_min_eigen_value = gba_min_eigen_value_orig;
     gba_voxel_size = gba_voxel_size_orig;
 
-    for(int i=0; i<wdsize - 1; i++)
+    for(int i=0; hess.size()!=0 && i<wdsize - 1; i++)
     for(int j=i+1; j<wdsize; j++)
     {
       bool isAdd = true;
@@ -2988,7 +2506,7 @@ public:
           pl.push_back(ap);
         }
       }
-      
+
       down_sampling_voxel(pl, voxel_size / 8);
       plptr->clear(); plptr->reserve(pl.size());
       for(PointType &ap: pl.points)
@@ -3016,7 +2534,7 @@ public:
       //     {
       //       pub_pl_func(pl, pub_test);
       //       pl.clear();
-      //       sleep(0.05);
+      //       std::this_thread::sleep_for(std::chrono::duration<double>(0.05));
       //     }
       //   }
       // }
@@ -3032,10 +2550,12 @@ public:
     get_param<double>(n, "GBA/voxel_size", gba_voxel_size, 1.0);
     get_param<double>(n, "GBA/min_eigen_value", gba_min_eigen_value, 0.01);
     get_param<vector<double>>(n, "GBA/eigen_value_array", gba_eigen_value_array, vector<double>());
+    if(gba_eigen_value_array.size()<4 || !(gba_voxel_size>0)) throw std::invalid_argument("Invalid GBA configuration");
     for(double &iter: gba_eigen_value_array) iter = 1.0 / iter;
     int total_max_iter = 1;
     get_param<int>(n, "GBA/total_max_iter", total_max_iter, 1);
 
+    if(total_max_iter<1) throw std::invalid_argument("GBA.total_max_iter must be positive");
     vector<Keyframe*> gba_submaps;
     deque<int> localID;
 
@@ -3045,11 +2565,15 @@ public:
     int mgsize = 5;
     int thread_num = 5;
 
-    while(rclcpp::ok())
+    while(rclcpp::ok() && !loop_done)
     {
-      if(multimap_keyframes.empty())
+      if(!sessions_ready || (is_finish && !gba_flag)) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5)); continue;
+      }
+      std::unique_lock<std::mutex> table_guard(mtx_keyframe);
+      if(multimap_keyframes.empty() || smp_mp>=int(multimap_keyframes.size()))
       {
-        sleep(0.1); continue;
+        table_guard.unlock(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); continue;
       }
 
       int smp_flag = 0;
@@ -3060,14 +2584,14 @@ public:
       int total_ba = 0;
       if(gba_flag == 1 && smp_mp >= cnct_map.back() && gba_size <= buf_base)
       {
-        printf("gba_flag enter: %d\n", gba_flag);
+        printf("gba_flag enter: %d\n", gba_flag.load());
         total_ba = 1;
       }
       else if(smps.size() <= buf_base)
       {
         if(smp_flag == 0)
         {
-          sleep(0.1); continue;
+          table_guard.unlock(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); continue;
         }
       }
       else
@@ -3078,19 +2602,24 @@ public:
         buf_base++;
         if(localID.size() < wdsize)
         {
-          sleep(0.1); continue;
+          table_guard.unlock(); std::this_thread::sleep_for(std::chrono::milliseconds(20)); continue;
         }
       }
 
       vector<IMUST> xs;
       vector<Keyframe*> smp_local;
-      mtx_keyframe.lock();
       for(int i: localID)
       {
         xs.push_back(multimap_keyframes[smp_mp]->at(i)->x0);
         smp_local.push_back(multimap_keyframes[smp_mp]->at(i));
       }
-      mtx_keyframe.unlock();
+      const bool session_end=smp_flag && int(smps.size())<=buf_base;
+      table_guard.unlock();
+      if(smp_local.empty()) {
+        if(total_ba) gba_flag=0;
+        else if(session_end) { ++smp_mp; buf_base=0; localID.clear(); }
+        continue;
+      }
 
       double tg1 = get_time_sec();
 
@@ -3124,7 +2653,7 @@ public:
         malloc_trim(0);
         gba_flag = 0;
       }
-      else if(smp_flag == 1 && multimap_keyframes[smp_mp]->size() <= buf_base)
+      else if(session_end)
       {
         smp_mp++; buf_base = 0; localID.clear();
         // printf("switch: %d\n", smp_mp);
@@ -3134,7 +2663,7 @@ public:
         for(int i=0; i<mgsize; i++)
           localID.pop_front();
       }
-  
+
     }
 
   }
@@ -3147,19 +2676,13 @@ int main(int argc, char **argv)
   g_node = std::make_shared<rclcpp::Node>("voxelslam");
   g_tf_br = std::make_shared<tf2_ros::TransformBroadcaster>(g_node);
 
-  auto qos = rclcpp::QoS(rclcpp::KeepLast(100));
+  auto qos = rclcpp::QoS(rclcpp::KeepLast(3));
   pub_cmap      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_cmap", qos);
   pub_pmap      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_pmap", qos);
   pub_scan      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_scan", qos);
   pub_init      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_init", qos);
   pub_test      = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_test", qos);
   pub_curr_path = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_path", qos);
-  pub_kf_path   = g_node->create_publisher<nav_msgs::msg::Path>("/slam_kf_path", qos);
-  // Observation paths for the continuous-odometry (REP-105) experiment.
-  pub_path_corrected  = g_node->create_publisher<nav_msgs::msg::Path>("/slam_path_corrected", qos);
-  pub_path_continuous = g_node->create_publisher<nav_msgs::msg::Path>("/slam_path_continuous", qos);
-  // Per-scan pose-health flag (see voxelslam.hpp pub_degen).
-  pub_degen     = g_node->create_publisher<std_msgs::msg::Header>("/slam_degenerate", qos);
   pub_prev_path = g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_true", qos);
 
   VOXEL_SLAM vs(g_node);
@@ -3167,27 +2690,8 @@ int main(int argc, char **argv)
   for(int i=0; i<vs.win_size; i++)
     mp[i] = i;
 
-  // g_odom_topic is populated by the VOXEL_SLAM ctor from params; create the
-  // nav_msgs/Odometry publisher only when a topic name was provided.
-  if(!g_odom_topic.empty())
-  {
-    pub_odom = g_node->create_publisher<nav_msgs::msg::Odometry>(g_odom_topic, qos);
-    // Corrected companion topic: with the REP-105 split enabled, /Odometry is
-    // continuous and this carries the jumping map-frame pose. In legacy mode
-    // both topics carry the same (corrected) pose.
-    pub_odom_corrected = g_node->create_publisher<nav_msgs::msg::Odometry>("/Odometry_Corrected", qos);
-  }
-
-  // Keyframe export for the traversability_mapping library: topic names match
-  // traversability_node's defaults.
-  if(g_pub_trav)
-  {
-    pub_trav_add = g_node->create_publisher<traversability_msgs::msg::KeyFrameAdditions>(
-      "/traversability_keyframe_additions", qos);
-    pub_trav_upd = g_node->create_publisher<traversability_msgs::msg::KeyFrameUpdates>(
-      "/traversability_keyframe_updates", qos);
-  }
-
+  pub_odom=g_node->create_publisher<nav_msgs::msg::Odometry>("/Odometry",10);
+  pub_status=g_node->create_publisher<std_msgs::msg::String>("/slam/status",rclcpp::QoS(1).transient_local());
   {
     // Spin the node in a dedicated thread so subscription callbacks fire while
     // the three worker threads run (they used to call ros::spinOnce()).
@@ -3199,45 +2703,27 @@ int main(int argc, char **argv)
     thread spin_thread([&exec](){ exec.spin(); });
 
     thread thread_loop(&VOXEL_SLAM::thd_loop_closure, &vs, g_node);
-    thread thread_gba(&VOXEL_SLAM::thd_globalmapping, &vs, g_node);
+    thread thread_gba([&vs](){ vs.thd_globalmapping(g_node); vs.gba_stopped=true; });
     vs.thd_odometry_localmapping(g_node);
 
     thread_loop.join();
+    vs.loop_done=true;
     thread_gba.join();
 
     exec.cancel();
     spin_thread.join();
     exec.remove_node(g_node);
-  } // executor destroyed here, while the context is still valid
 
-  // All worker threads have joined. Destroy every rclcpp entity now, while the
-  // context is still valid. If these globals were left to static-destruction
-  // (after rclcpp::shutdown() below) the rmw layer would already be gone,
-  // which produces "cannot publish data" / "Failed to delete datareader"
-  // errors and a segfault on Ctrl-C.
-  //
-  // EVERY publisher and subscription declared in voxelslam.hpp must appear
-  // here. Miss one and you get exactly that crash, once per missed publisher --
-  // which is how pub_degen, pub_path_corrected and pub_path_continuous were
-  // found: three leaked publishers, three "Failed to delete datawriter" lines.
-  // reset() on a null handle is a no-op, so the conditionally-created ones
-  // (pub_odom*, pub_trav_*) are listed unconditionally.
-  sub_imu.reset();
-  sub_pcl.reset();
+  }
+  sub_imu.reset(); sub_pcl.reset();
 #ifdef VOXELSLAM_WITH_LIVOX
   sub_pcl_livox.reset();
 #endif
-  pub_scan.reset();      pub_cmap.reset();      pub_init.reset();
-  pub_pmap.reset();      pub_test.reset();      pub_prev_path.reset();
-  pub_curr_path.reset(); pub_kf_path.reset();
-  pub_odom.reset();      pub_odom_corrected.reset();
-  pub_path_corrected.reset(); pub_path_continuous.reset();
-  pub_degen.reset();
-  pub_trav_add.reset();  pub_trav_upd.reset();
-  g_tf_br.reset();
-  g_node.reset();
-
-  rclcpp::shutdown();
+  pub_scan.reset(); pub_cmap.reset(); pub_init.reset(); pub_pmap.reset();
+  pub_test.reset(); pub_prev_path.reset(); pub_curr_path.reset();
+  pub_odom.reset(); pub_status.reset();
+  g_tf_br.reset(); g_node.reset();
+  delete[] mp;
+  if(rclcpp::ok()) rclcpp::shutdown();
   return 0;
 }
-

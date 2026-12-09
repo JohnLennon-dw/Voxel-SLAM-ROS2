@@ -1,7 +1,13 @@
 #ifndef TOOLS_HPP
 #define TOOLS_HPP
 
-#include <Eigen/Core>
+#include <Eigen/Dense>
+#include <Eigen/Geometry>
+#include <vector>
+#include <memory>
+#include <iostream>
+#include <string>
+#include <algorithm>
 #include <unordered_map>
 #include <pcl/point_cloud.h>
 #include <pcl/point_types.h>
@@ -22,6 +28,7 @@ static inline void fromSec(builtin_interfaces::msg::Time &t, double s)
   double secs = std::floor(s);
   t.sec = static_cast<int32_t>(secs);
   t.nanosec = static_cast<uint32_t>(std::llround((s - secs) * 1e9));
+  if(t.nanosec == 1000000000u) { ++t.sec; t.nanosec = 0; }
 }
 // Monotonic wall time in seconds (replaces ros::Time::now().toSec() used for timing).
 static inline double get_time_sec()
@@ -85,9 +92,9 @@ Eigen::Matrix3d Exp(const Eigen::Vector3d &ang)
     /// Roderigous Tranformation
     return I33 + std::sin(ang_norm) * K + (1.0 - std::cos(ang_norm)) * K * K;
   }
-  
+
   return I33;
-  
+
 }
 
 Eigen::Matrix3d Exp(const Eigen::Vector3d &ang_vel, const double &dt)
@@ -104,7 +111,7 @@ Eigen::Matrix3d Exp(const Eigen::Vector3d &ang_vel, const double &dt)
     /// Roderigous Tranformation
     return I33 + std::sin(r_ang) * K + (1.0 - std::cos(r_ang)) * K * K;
   }
-  
+
   return I33;
 }
 
@@ -168,7 +175,7 @@ struct IMUST
   Eigen::Vector3d ba;
   Eigen::Vector3d g;
   Eigen::Matrix<double, DIM, DIM> cov;
-  
+
   IMUST()
   {
     setZero();
@@ -186,7 +193,7 @@ struct IMUST
     return *this;
   }
 
-  Eigen::Matrix<double, DIM, 1> operator-(const IMUST &b) 
+  Eigen::Matrix<double, DIM, 1> operator-(const IMUST &b)
   {
     Eigen::Matrix<double, DIM, 1> a;
     a.block<3, 1>(0, 0) = Log(b.R.transpose() * this->R);
@@ -216,7 +223,7 @@ struct IMUST
     p.setZero(); v.setZero();
     bg.setZero(); ba.setZero();
     // g << 0, 0, -G_m_s2;
-    cov.setIdentity(); 
+    cov.setIdentity();
     cov *= 0.0001;
     cov.block<6, 6>(9, 9) = Eigen::Matrix<double, 6, 6>::Identity() * 0.00001;
   }
@@ -259,7 +266,7 @@ void down_sampling_voxel(pcl::PointCloud<PointType> &pl_feat, double voxel_size)
   pl_feat.clear();
   for(auto iter=feat_map.begin(); iter!=feat_map.end(); ++iter)
     pl_feat.push_back(iter->second);
-  
+
 }
 
 void down_sampling_close(pcl::PointCloud<PointType> &pl_feat, double voxel_size)
