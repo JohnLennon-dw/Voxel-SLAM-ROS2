@@ -7,6 +7,7 @@
 #include <Eigen/Eigenvalues>
 #include <unordered_set>
 #include <mutex>
+#include <limits>
 
 #include <pcl/io/pcd_io.h>
 #include <fstream>
@@ -102,6 +103,14 @@ void Bf_var(const pointVar &pv, Eigen::Matrix<double, 9, 9> &bcov, const Eigen::
   bcov.block<3, 3>(6, 6) = pv.var;
 }
 
+// The derivative of the smallest eigenvalue needs an isolated eigenvalue.
+inline bool identifiable_plane_normal(const Eigen::Vector3d &l)
+{
+  if(!l.allFinite() || !(l[2]>0)) return false;
+  const double tol=std::numeric_limits<double>::epsilon()*l.cwiseAbs().maxCoeff();
+  return l[1]-l[0]>tol && l[2]-l[0]>tol;
+}
+
 // The LiDAR BA factor in optimization
 class LidarFactor
 {
@@ -160,6 +169,12 @@ public:
       Eigen::Vector3d lmbd = eig_values[a];
       Eigen::Matrix3d U = eig_vectors[a];
       int NN = pcr_adds[a].N;
+      if(NN<=0 || !identifiable_plane_normal(lmbd) || !U.allFinite()) {
+        residual=std::numeric_limits<double>::infinity();
+        Hess.setConstant(std::numeric_limits<double>::quiet_NaN());
+        JacT.setConstant(std::numeric_limits<double>::quiet_NaN());
+        return;
+      }
       Eigen::Vector3d vBar = pcr_adds[a].v / NN;
 
       Eigen::Vector3d u[3] = {U.col(0), U.col(1), U.col(2)};
@@ -258,10 +273,14 @@ public:
         sig += pcr;
       }
 
+      if(sig.N<=0) { residual=std::numeric_limits<double>::infinity(); return; }
       Eigen::Vector3d vBar = sig.v / sig.N;
       // Eigen::Matrix3d cmt = sig.P/sig.N - vBar * vBar.transpose();
       // Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> saes(sig.P - sig.v * vBar.transpose());
       Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> saes(sig.P/sig.N - vBar * vBar.transpose());
+      if(saes.info()!=Eigen::Success || !identifiable_plane_normal(saes.eigenvalues())) {
+        residual=std::numeric_limits<double>::infinity(); return;
+      }
       Eigen::Vector3d lmbd = saes.eigenvalues();
 
       // centers[a] = vBar;
@@ -399,6 +418,9 @@ public:
 
       D.diagonal() = Hess.diagonal();
       // Preserve the official damping and gauge. Do not invent a prior on singular DOFs.
+      if(!Hess.allFinite() || !JacT.allFinite() || !std::isfinite(residual1) || !std::isfinite(u)) {
+        if(!is_calc_hess) only_residual(x_stats, voxhess); hess->resize(0,0); return false;
+      }
       Eigen::LDLT<Eigen::MatrixXd> solve(Hess + u*D);
       if(solve.info()!=Eigen::Success || !solve.vectorD().allFinite() ||
          (solve.vectorD().array()==0.0).any()) { if(!is_calc_hess) only_residual(x_stats, voxhess); hess->resize(0,0); return false; }
@@ -418,7 +440,7 @@ public:
       if(is_display)
         printf("iter%d: (%lf %lf) u: %lf v: %.1lf q: %.2lf %lf %lf\n", i, residual1, residual2, u, v, q/q1, q1, q);
 
-      if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0)
+      if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0 && std::isfinite(q/q1))
       {
         x_stats = x_stats_temp;
         double one_three = 1.0 / 3;
@@ -602,6 +624,9 @@ public:
 
       D.diagonal() = Hess.diagonal();
       // Preserve the official damping and gauge. Do not invent a prior on singular DOFs.
+      if(!Hess.allFinite() || !JacT.allFinite() || !std::isfinite(residual1) || !std::isfinite(u)) {
+        if(!is_calc_hess) only_residual(x_stats, voxhess, imus_factor); hess->resize(0,0); return;
+      }
       Eigen::LDLT<Eigen::MatrixXd> solve(Hess + u*D);
       if(solve.info()!=Eigen::Success || !solve.vectorD().allFinite() ||
          (solve.vectorD().array()==0.0).any()) { if(!is_calc_hess) only_residual(x_stats, voxhess, imus_factor); hess->resize(0,0); return; }
@@ -631,7 +656,7 @@ public:
       q = (residual1-residual2);
       // printf("iter%d: (%lf %lf) u: %lf v: %.1lf q: %.2lf %lf %lf\n", i, residual1, residual2, u, v, q/q1, q1, q);
 
-      if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0)
+      if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0 && std::isfinite(q/q1))
       {
         x_stats = x_stats_temp;
         double one_three = 1.0 / 3;
@@ -823,6 +848,9 @@ public:
 
       D.diagonal() = Hess.diagonal();
       // Preserve the official damping and gauge. Do not invent a prior on singular DOFs.
+      if(!Hess.allFinite() || !JacT.allFinite() || !std::isfinite(residual1) || !std::isfinite(u)) {
+        if(!is_calc_hess) only_residual(x_stats, voxhess, imus_factor); hess->resize(0,0); return;
+      }
       Eigen::LDLT<Eigen::MatrixXd> solve(Hess + u*D);
       if(solve.info()!=Eigen::Success || !solve.vectorD().allFinite() ||
          (solve.vectorD().array()==0.0).any()) { if(!is_calc_hess) only_residual(x_stats, voxhess, imus_factor); hess->resize(0,0); return; }
@@ -849,7 +877,7 @@ public:
       q = (residual1-residual2);
       // printf("iter%d: (%lf %lf) u: %lf v: %.1lf q: %.2lf %lf %lf\n", i, residual1, residual2, u, v, q/q1, q1, q);
 
-      if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0)
+      if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0 && std::isfinite(q/q1))
       {
         x_stats = x_stats_temp;
         double one_three = 1.0 / 3;
@@ -1039,7 +1067,8 @@ public:
   inline bool plane_judge(Eigen::Vector3d &eig_values)
   {
     // return (eig_values[0] < min_eigen_value);
-    return (eig_values[0] < min_eigen_value && (eig_values[0]/eig_values[2])<plane_eigen_value_thre[layer]);
+    return identifiable_plane_normal(eig_values) && eig_values[0] < min_eigen_value &&
+           (eig_values[0]/eig_values[2])<plane_eigen_value_thre[layer];
   }
 
   void allocate(int ord, const pointVar &pv, const Eigen::Vector3d &pw, vector<SlideWindow*> &sws)
@@ -1141,6 +1170,9 @@ public:
 
   void plane_update()
   {
+    if(pcr_add.N<=0 || !identifiable_plane_normal(eig_value) || !eig_vector.allFinite() || !cov_add.allFinite()) {
+      plane.is_plane=false; plane.radius=0; return;
+    }
     plane.center = pcr_add.v / pcr_add.N;
     int l = 0;
     Eigen::Vector3d u[3] = {eig_vector.col(0), eig_vector.col(1), eig_vector.col(2)};
@@ -1185,7 +1217,7 @@ public:
         Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> saes(pcr_add.cov());
         eig_value  = saes.eigenvalues();
         eig_vector = saes.eigenvectors();
-        plane.is_plane = plane_judge(eig_value);
+        plane.is_plane = saes.info()==Eigen::Success && plane_judge(eig_value);
 
         if(plane.is_plane)
         {
@@ -1335,7 +1367,7 @@ public:
     {
       if(layer >= 0 && isexist && plane.is_plane && sw!=nullptr)
       {
-        if(eig_value[0]/eig_value[1] > 0.12) return;
+        if(!identifiable_plane_normal(eig_value) || !(eig_value[1]>0) || eig_value[0]/eig_value[1] > 0.12) return;
 
         double coe = 1;
         vector<PointCluster> pcrs(wdsize);
@@ -1378,7 +1410,7 @@ public:
           double sigma_l = J_nq * plane.plane_var * J_nq.transpose();
           if(!std::isfinite(sigma_l) || sigma_l<0) return 0;
           sigma_l += plane.normal.transpose() * var_wld * plane.normal;
-          if(dis_to_plane < 3 * sqrt(sigma_l))
+          if(std::isfinite(sigma_l) && sigma_l>0 && dis_to_plane < 3 * sqrt(sigma_l))
           {
             // float prob = 1 / (sqrt(sigma_l)) * exp(-0.5 * dis_to_plane * dis_to_plane / sigma_l);
             // if(prob > max_prob)
