@@ -2,6 +2,7 @@
 #define FEATURE_POINT_HPP
 
 #include "tools.hpp"
+#include <cstring>
 #include <pcl_conversions/pcl_conversions.h>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #ifdef VOXELSLAM_WITH_LIVOX
@@ -11,7 +12,7 @@
 typedef pcl::PointXYZINormal PointType;
 using namespace std;
 
-enum LID_TYPE{LIVOX, VELODYNE, OUSTER, HESAI, ROBOSENSE, TARTANAIR};
+enum LID_TYPE{LIVOX, VELODYNE, OUSTER, HESAI, ROBOSENSE, TARTANAIR, LIVOX_PC2};
 
 namespace velodyne_ros {
   struct EIGEN_ALIGN16 Point {
@@ -115,6 +116,8 @@ public:
     double t0 = toSec(msg->header.stamp);
     switch(lidar_type)
     {
+    case LIVOX_PC2:
+      return livox_pc2_handler(*msg, pl_full);
     case VELODYNE:
       velodyne_handler(msg, pl_full);
       break;
@@ -173,6 +176,76 @@ public:
   }
 #endif
 
+private:
+  double last_livox_pc2_point_ns = -1;
+
+  double livox_pc2_handler(const sensor_msgs::msg::PointCloud2 &msg,
+                           pcl::PointCloud<PointType> &cloud)
+  {
+    using Field = sensor_msgs::msg::PointField;
+    const auto has_field = [&msg](const char *name, uint32_t offset, uint8_t type) {
+      return std::any_of(msg.fields.begin(), msg.fields.end(), [&](const Field &field) {
+        return field.name == name && field.offset == offset &&
+               field.datatype == type && field.count == 1;
+      });
+    };
+    // Livox ROS driver 2 publishes tightly packed, little-endian points.
+    constexpr size_t step = 26;
+    if(msg.is_bigendian || msg.point_step != step || msg.width == 0 || msg.height == 0 ||
+       msg.row_step < size_t(msg.width) * step ||
+       msg.data.size() < size_t(msg.row_step) * msg.height ||
+       !has_field("x", 0, Field::FLOAT32) || !has_field("y", 4, Field::FLOAT32) ||
+       !has_field("z", 8, Field::FLOAT32) || !has_field("intensity", 12, Field::FLOAT32) ||
+       !has_field("timestamp", 18, Field::FLOAT64))
+      return -1;
+
+    const double header_ns = double(int64_t(msg.header.stamp.sec) * 1000000000 +
+                                    msg.header.stamp.nanosec);
+    // Consecutive Livox messages may overlap by less than one millisecond.
+    // The deskewer works forward from the previous scan end, so discard only
+    // the overlapping prefix in time. Reject larger overlaps as invalid input.
+    if(last_livox_pc2_point_ns - header_ns > 1e6)
+      return -1;
+    const double start_ns = std::max(header_ns, last_livox_pc2_point_ns);
+    double end_ns = start_ns;
+    size_t index = 0;
+    cloud.reserve(size_t(msg.width) * msg.height / point_filter_num + 1);
+    for(size_t row = 0; row < msg.height; ++row)
+    {
+      const uint8_t *data = msg.data.data() + row * msg.row_step;
+      for(size_t col = 0; col < msg.width; ++col, ++index, data += step)
+      {
+        double time_ns;
+        std::memcpy(&time_ns, data + 18, sizeof(time_ns));
+        if(!std::isfinite(time_ns) || time_ns < start_ns)
+          continue;
+        // Check absolute-nanosecond semantics before converting to float seconds.
+        if(time_ns - header_ns > 0.11 * 1e9)
+        {
+          cloud.clear();
+          return -1;
+        }
+        end_ns = std::max(end_ns, time_ns);
+        if(index % point_filter_num != 0)
+          continue;
+        PointType point;
+        std::memcpy(&point.x, data, sizeof(float));
+        std::memcpy(&point.y, data + 4, sizeof(float));
+        std::memcpy(&point.z, data + 8, sizeof(float));
+        std::memcpy(&point.intensity, data + 12, sizeof(float));
+        if(!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z))
+          continue;
+        if(point.x*point.x + point.y*point.y + point.z*point.z <= blind)
+          continue;
+        point.curvature = static_cast<float>((time_ns - start_ns) * 1e-9);
+        cloud.push_back(point);
+      }
+    }
+    last_livox_pc2_point_ns = end_ns;
+    return start_ns / 1e9;
+  }
+
+public:
   void velodyne_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
   {
     pcl::PointCloud<velodyne_ros::Point> pl_orig;
