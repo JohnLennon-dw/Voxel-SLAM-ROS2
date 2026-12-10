@@ -175,10 +175,18 @@ def result(case, info, *, keep_map=False, render_error=None):
     archive_complete=False
     if metrics.get("resets") and archives:
         try:
-            evidence=render.render_session_archives(case,clean/"maps",archives)
-            write_json(case/"local_session_map_statistics.json",evidence)
-            archive_complete=(sum(s["pcds"] for s in evidence if s["status"]=="PASS")==metrics["map_fragment_count"] and
-                              all(s["status"]=="PASS" for s in evidence))
+            archive_report=case/"local_session_map_statistics.json"
+            if (clean/"maps").is_dir():
+                evidence=render.render_session_archives(case,clean/"maps",archives)
+                write_json(archive_report,evidence)
+            else:
+                evidence=read(archive_report)
+            archive_complete=(isinstance(evidence,list) and bool(evidence) and
+                              sum(s["pcds"] for s in evidence if s["status"]=="PASS")==metrics["map_fragment_count"] and
+                              all(s["status"]=="PASS" and
+                                  all(valid_image(case/c["image"]) for c in s["cameras"].values())
+                                  for s in evidence) and
+                              all(len(read_tum(case/a["file"]))==a["poses"] for a in archives))
         except Exception:
             (case/"session_visualization_error.txt").write_text(traceback.format_exc())
     checks["session_archive_verified"]="PASS" if archive_complete else "PARTIAL" if metrics.get("resets") else "N/A"
