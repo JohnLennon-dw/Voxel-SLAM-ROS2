@@ -57,3 +57,13 @@ timestamps, headers, timebase, offsets, tags and reflectivity. Original bag
 and ground truth remain untouched. It does not correct time synchronization,
 calibration or acceleration units. Inspect conversion statistics and bag info;
 reject incompatible timebase or gaps instead of inventing samples.
+
+## Regression tests
+Native tests exercise the production parser (both CustomMsg modes if compiled,
+raw scan end, overlap, timestamp mismatch, all six PC2 field/unit combinations,
+padded layout and missing time field). Enable with
+`-DVOXELSLAM_BUILD_INPUT_TESTS=ON`; run
+`ctest --test-dir build/voxel_slam --output-on-failure -R livox_input_test`.
+Run the offline validator tests with
+`python3 tests/test_normalize_livox_bag.py` (no ROS needed for these tests).
+Full serialization and native parser checks still require the target ROS2 setup.

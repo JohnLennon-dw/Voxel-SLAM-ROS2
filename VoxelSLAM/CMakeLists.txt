@@ -68,6 +68,20 @@ target_link_libraries(voxelslam
   Threads::Threads
 )
 
+option(VOXELSLAM_BUILD_INPUT_TESTS "Build native Livox parser regression checks" OFF)
+if(VOXELSLAM_BUILD_INPUT_TESTS)
+  enable_testing()
+  add_executable(livox_input_test tests/test_livox_input.cpp)
+  target_compile_definitions(livox_input_test PRIVATE VOXELSLAM_WITH_LIVOX)
+  if(VOXELSLAM_ENABLE_LEGACY_LIVOX)
+    target_compile_definitions(livox_input_test PRIVATE VOXELSLAM_WITH_LEGACY_LIVOX)
+  endif()
+  target_include_directories(livox_input_test PRIVATE src ${PCL_INCLUDE_DIRS} ${EIGEN3_INCLUDE_DIRS})
+  ament_target_dependencies(livox_input_test ${ROS_DEPS})
+  target_link_libraries(livox_input_test ${PCL_LIBRARIES} Eigen3::Eigen Threads::Threads)
+  add_test(NAME livox_input_test COMMAND livox_input_test)
+endif()
+
 install(TARGETS voxelslam
   DESTINATION lib/${PROJECT_NAME})
 
