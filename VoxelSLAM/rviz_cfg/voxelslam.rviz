@@ -24,6 +24,7 @@ Visualization Manager:
     - Class: rviz_default_plugins/PointCloud2
       Name: Scan
       Enabled: true
+      Decay Time: 1000
       Topic:
         Value: /map_scan
         Depth: 5
