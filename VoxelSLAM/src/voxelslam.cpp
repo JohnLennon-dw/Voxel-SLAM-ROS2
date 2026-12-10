@@ -741,6 +741,7 @@ public:
   int gis_min_rank=4, gis_min_matches=30;
   double gis_length_m=1.0, gis_relative=0.01, gis_absolute=1e-6;
   gis::Spectrum gis_spectrum;
+  int gis_projected_iterations=0, gis_invalid_iterations=0;
   Eigen::Vector3d normal_eigenvalues=Eigen::Vector3d::Zero();
 
   void latch_failure(const string &reason) {
@@ -1029,6 +1030,8 @@ public:
 
     Eigen::Matrix3d nnt;
     Eigen::Matrix<double, DIM, DIM> cov_inv = x_curr.cov.inverse();
+    gis_projected_iterations=0;
+    gis_invalid_iterations=0;
     for(int iterCount=0; iterCount<num_max_iter; iterCount++)
     {
       Eigen::Matrix<double, 6, 6> HTH; HTH.setZero();
@@ -1079,7 +1082,11 @@ public:
 
       if(gis_diagnostics || gis_project) {
         gis_spectrum=gis::analyze(HTH,HTz,match_num,gis_length_m,gis_relative,gis_absolute,gis_project);
-        if(gis_project && !gis_spectrum.valid) { HTH.setZero(); HTz.setZero(); }
+        if(gis_project && gis_spectrum.valid && gis_spectrum.rank<6) ++gis_projected_iterations;
+        if(gis_project && !gis_spectrum.valid) {
+          ++gis_invalid_iterations;
+          HTH.setZero(); HTz.setZero();
+        }
       }
       H_T_H.block<6, 6>(0, 0) = HTH;
       Eigen::Matrix<double, DIM, DIM> K_1 = (H_T_H + cov_inv).inverse();
@@ -1826,13 +1833,11 @@ public:
         if(!valid_state(x_curr) || !normal_eigenvalues.allFinite()) { latch_failure("invalid_lio"); continue; }
         if(gis_diagnostics || gis_project) {
           const auto &e=gis_spectrum.eigenvalues;
-          RCLCPP_INFO_THROTTLE(g_node->get_logger(),*g_node->get_clock(),1000,
-            "GIS scan %.6f rank=%d valid=%d matches=%d lambda=[%.6g %.6g %.6g %.6g %.6g %.6g]",
-            x_curr.t,gis_spectrum.rank,int(gis_spectrum.valid),matched,e[0],e[1],e[2],e[3],e[4],e[5]);
-          if(gis_diagnostics && gis_spectrum.valid && gis_spectrum.rank<6) {
-            const auto weak=gis_spectrum.directions.col(0);
-            RCLCPP_DEBUG(g_node->get_logger(),"GIS weakest normalized direction [%.4f %.4f %.4f %.4f %.4f %.4f]",weak[0],weak[1],weak[2],weak[3],weak[4],weak[5]);
-          }
+          const auto weak=gis_spectrum.directions.col(0);
+          printf("GIS_DATA %.9f %d %d %d %d %d %d %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g %.9g\n",
+            x_curr.t,gis_spectrum.rank,int(gis_spectrum.valid),matched,int(!geometry_ok),
+            gis_projected_iterations,gis_invalid_iterations,e[0],e[1],e[2],e[3],e[4],e[5],
+            weak[0],weak[1],weak[2],weak[3],weak[4],weak[5]);
         }
         const bool partial_tracking=gis_keep_tracking && gis_spectrum.valid &&
           gis_spectrum.rank>=gis_min_rank && matched>=gis_min_matches;
@@ -1976,6 +1981,10 @@ public:
         win_base += mgsize; win_count -= mgsize;
       }
 
+      if(gis::surface.enabled)
+        printf("VOXEL_DATA %.9f %zu %lu %lu %lu %lu\n",x_curr.t,surf_map.size(),
+          gis::rms_splits.load(std::memory_order_relaxed),gis::sagitta_splits.load(std::memory_order_relaxed),
+          gis::depth_limits.load(std::memory_order_relaxed),gis::support_limits.load(std::memory_order_relaxed));
       if(!was_initializing) review::perf.elapsed(T::Frame,sync_start);
       const auto stats=review::perf.report();
       if(!stats.empty()) RCLCPP_INFO(g_node->get_logger(),"%s",stats.c_str());

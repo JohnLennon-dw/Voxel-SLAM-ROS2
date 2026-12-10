@@ -2,6 +2,7 @@
 #include <Eigen/Dense>
 #include <Eigen/Eigenvalues>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <stdexcept>
 
@@ -62,6 +63,8 @@ struct SurfaceSettings {
   int min_support=40;
 };
 inline SurfaceSettings surface;
+inline std::atomic<unsigned long> rms_splits{0}, sagitta_splits{0};
+inline std::atomic<unsigned long> depth_limits{0}, support_limits{0};
 
 // Extra subdivision only when there is sufficient support and unused depth.
 // The diagonal is a conservative chord proxy, not a measured circumferential

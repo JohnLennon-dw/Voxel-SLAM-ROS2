@@ -1220,8 +1220,22 @@ public:
         eig_vector = saes.eigenvectors();
         plane.is_plane = saes.info()==Eigen::Success && plane_judge(eig_value);
 
-        if(plane.is_plane && gis::refine_plane(4.0*quater_length,eig_value[0],pcr_add.N,layer,max_layer,gis::surface))
-          plane.is_plane=false;
+        if(plane.is_plane && gis::surface.enabled) {
+          const double side=4.0*quater_length;
+          const bool split=gis::refine_plane(side,eig_value[0],pcr_add.N,layer,max_layer,gis::surface);
+          if(split) {
+            const double rms=std::sqrt(std::max(0.0,eig_value[0]));
+            const bool by_sagitta=gis::surface.radius_m>0 &&
+                gis::sagitta(gis::surface.radius_m,std::sqrt(3.0)*side)>gis::surface.max_sagitta_m;
+            if(rms>gis::surface.max_rms_m) gis::rms_splits.fetch_add(1,std::memory_order_relaxed);
+            if(by_sagitta) gis::sagitta_splits.fetch_add(1,std::memory_order_relaxed);
+            plane.is_plane=false;
+          } else if(layer>=max_layer) {
+            gis::depth_limits.fetch_add(1,std::memory_order_relaxed);
+          } else if(pcr_add.N<gis::surface.min_support) {
+            gis::support_limits.fetch_add(1,std::memory_order_relaxed);
+          }
+        }
         if(plane.is_plane)
         {
           return;
