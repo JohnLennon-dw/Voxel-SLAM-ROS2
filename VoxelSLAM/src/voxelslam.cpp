@@ -739,6 +739,7 @@ public:
   vector<double> stationary_ends;
   int matched=0;
   bool gis_diagnostics=false, gis_project=false, gis_keep_tracking=false;
+  bool gis_legacy_normal_gate=false;
   int gis_min_rank=4, gis_min_matches=30, gis_partial_max_scans=20;
   double gis_length_m=1.0, gis_relative=0.01, gis_absolute=1e-6;
   gis::Spectrum gis_spectrum;
@@ -816,6 +817,7 @@ public:
     get_param<bool>(n,"GIS/diagnostics",gis_diagnostics,false);
     get_param<bool>(n,"GIS/project_weak_directions",gis_project,false);
     get_param<bool>(n,"GIS/keep_tracking_in_degeneracy",gis_keep_tracking,false);
+    get_param<bool>(n,"GIS/legacy_normal_gate",gis_legacy_normal_gate,false);
     get_param<int>(n,"GIS/min_rank_for_tracking",gis_min_rank,4);
     get_param<int>(n,"GIS/min_matches",gis_min_matches,30);
     get_param<int>(n,"GIS/partial_max_scans",gis_partial_max_scans,20);
@@ -835,7 +837,8 @@ public:
        !std::isfinite(gis::surface.radius_m) || gis::surface.radius_m<0 ||
        !std::isfinite(gis::surface.max_sagitta_m) || !(gis::surface.max_sagitta_m>0) ||
        !std::isfinite(gis::surface.max_rms_m) || !(gis::surface.max_rms_m>0) ||
-       gis::surface.min_support<3 || (gis_keep_tracking && !gis_project))
+       gis::surface.min_support<3 || (gis_keep_tracking && !gis_project) ||
+       (gis_legacy_normal_gate && (!gis_project || gis_keep_tracking)))
       throw std::invalid_argument("Invalid GIS research configuration");
     n->declare_parameter<bool>("finish",false);
     string lid_topic, imu_topic;
@@ -1126,7 +1129,14 @@ public:
     // printf("eva %d: %lf\n", match_num, evalue[0]);
 
     matched=match_num; normal_eigenvalues=evalue;
-    if(gis_project) return gis_spectrum.valid && gis_spectrum.rank==6 && matched>=gis_min_matches;
+    if(gis_project) {
+      // Diagnostic control: preserve the original normal gate but reject
+      // invalid or empty projected measurements. Do not claim observability.
+      if(gis_legacy_normal_gate)
+        return gis_spectrum.valid && gis_invalid_iterations==0 &&
+               gis_spectrum.rank>0 && matched>=gis_min_matches && evalue[0]>=14;
+      return gis_spectrum.valid && gis_spectrum.rank==6 && matched>=gis_min_matches;
+    }
     if(evalue[0] < 14)
       return false;
     else
