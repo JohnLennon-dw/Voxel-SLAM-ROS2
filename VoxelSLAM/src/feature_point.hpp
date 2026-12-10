@@ -10,11 +10,14 @@
 #ifdef VOXELSLAM_WITH_LIVOX
 #include <livox_ros_driver2/msg/custom_msg.hpp>
 #endif
+#ifdef VOXELSLAM_WITH_LEGACY_LIVOX
+#include <livox_interfaces/msg/custom_msg.hpp>
+#endif
 
 typedef pcl::PointXYZINormal PointType;
 using namespace std;
 
-enum LID_TYPE{LIVOX, VELODYNE, OUSTER, HESAI, ROBOSENSE, TARTANAIR, LIVOX_PC2};
+enum LID_TYPE{LIVOX, VELODYNE, OUSTER, HESAI, ROBOSENSE, TARTANAIR, LIVOX_PC2, LIVOX_LEGACY};
 
 namespace velodyne_ros {
   struct EIGEN_ALIGN16 Point {
@@ -108,14 +111,20 @@ public:
   double omega_l = 3610;
   double frame_end_time = -1; // raw scan end, independent of point selection
   double max_scan_duration = 0.11, max_overlap_s = 0.001;
+  int timebase_tolerance_ns=1000;
+  std::string pc2_time_field="timestamp", pc2_time_format="absolute_ns";
+  uint64_t last_custom_end_ns=0;
 
 #ifdef VOXELSLAM_WITH_LIVOX
   double process(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
   {
     frame_end_time = -1;
-    livox_handler(msg, pl_full);
-    return toSec(msg->header.stamp);
+    return livox_handler(msg, pl_full);
   }
+#endif
+#ifdef VOXELSLAM_WITH_LEGACY_LIVOX
+  double process(const livox_interfaces::msg::CustomMsg::ConstSharedPtr &msg,pcl::PointCloud<PointType> &cloud)
+  { frame_end_time=-1; return livox_handler(msg,cloud); }
 #endif
 
   double process(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
@@ -154,44 +163,44 @@ public:
     return t0;
   }
 
-#ifdef VOXELSLAM_WITH_LIVOX
-  void livox_handler(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
+  // All CustomMsg variants use the same field schema and relative ns offsets.
+  template<class Msg>
+  double livox_handler(const Msg &msg,pcl::PointCloud<PointType> &cloud)
   {
-    if(msg->point_num != msg->points.size()) return;
-    const uint64_t ns=uint64_t(msg->header.stamp.sec)*1000000000ULL+msg->header.stamp.nanosec;
-    if(verify_timebase && msg->timebase!=ns) return;
-    int plsize = msg->point_num;
-    pl_full.reserve(plsize);
-    uint32_t max_offset=0;
-    for(const auto &point:msg->points) max_offset=std::max(max_offset,point.offset_time);
-    if(max_offset*1e-9>max_scan_duration) return;
-    frame_end_time=toSec(msg->header.stamp)+max_offset*1e-9;
-
-    for(int i=0; i<plsize; i++)
-    {
-      PointType ap;
-      if(msg->points[i].tag & reject_tag_mask) continue;
-      ap.x = msg->points[i].x;
-      ap.y = msg->points[i].y;
-      ap.z = msg->points[i].z;
-      ap.intensity = msg->points[i].reflectivity;
-      if(!std::isfinite(ap.x) || !std::isfinite(ap.y) || !std::isfinite(ap.z)) continue;
-      ap.curvature = msg->points[i].offset_time / float(1000000000); // s
-
-      if(i % point_filter_num == 0)
-      {
-        if(ap.x*ap.x + ap.y*ap.y + ap.z*ap.z > blind)
-        {
-          pl_full.push_back(ap);
-        }
-      }
-
+    if(msg->point_num!=msg->points.size() || msg->points.empty() ||
+       msg->header.stamp.sec<0 || msg->header.stamp.nanosec>=1000000000u ||
+       point_filter_num<=0) return -1;
+    const uint64_t header_ns=uint64_t(msg->header.stamp.sec)*1000000000ULL+
+                              msg->header.stamp.nanosec;
+    const uint64_t base=msg->timebase;
+    const uint64_t discrepancy=header_ns>base ? header_ns-base : base-header_ns;
+    if(verify_timebase && discrepancy>uint64_t(timebase_tolerance_ns)) return -1;
+    // Header is the explicitly chosen scan time reference, matching the original
+    // estimator. A tolerance accommodates integer/double conversion in old drivers.
+    if(last_custom_end_ns>header_ns && double(last_custom_end_ns-header_ns)>max_overlap_s*1e9)
+      return -1;
+    const uint64_t start_ns=std::max(header_ns,last_custom_end_ns);
+    uint64_t end_ns=start_ns;
+    cloud.reserve(msg->points.size()/point_filter_num+1);
+    for(size_t i=0;i<msg->points.size();++i) {
+      const auto &p=msg->points[i];
+      if(double(p.offset_time)>max_scan_duration*1e9) {cloud.clear();return -1;}
+      const uint64_t t=header_ns+uint64_t(p.offset_time);
+      if(t<start_ns) continue;
+      end_ns=std::max(end_ns,t);
+      if(i%point_filter_num || (p.tag&reject_tag_mask)) continue;
+      if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z) ||
+         p.x*p.x+p.y*p.y+p.z*p.z<=blind) continue;
+      PointType ap{}; ap.x=p.x;ap.y=p.y;ap.z=p.z;ap.intensity=p.reflectivity;
+      ap.curvature=float(double(t-start_ns)*1e-9);cloud.push_back(ap);
     }
-
+    if(cloud.empty() || !(end_ns>start_ns)) {cloud.clear();return -1;}
+    last_custom_end_ns=end_ns;
+    frame_end_time=double(end_ns)*1e-9;
+    return double(start_ns)*1e-9;
   }
-#endif
 
-  // Explicit contract: Livox absolute nanoseconds, little-endian FLOAT64 time.
+  // Explicit time field and unit; never infer a timestamp from point index.
   // Field offsets are discovered once per message; no per-point field lookup.
 private:
   double last_livox_pc2_point_ns=-1;
@@ -213,8 +222,11 @@ private:
     };
     const auto ox=offset("x",Field::FLOAT32,4), oy=offset("y",Field::FLOAT32,4),
                oz=offset("z",Field::FLOAT32,4), oi=offset("intensity",Field::FLOAT32,4),
-               ot=offset("timestamp",Field::FLOAT64,8), tag=offset("tag",Field::UINT8,1);
-    if(ox<0 || oy<0 || oz<0 || oi<0 || ot<0 || (reject_tag_mask && tag<0)) return -1;
+               tag=offset("tag",Field::UINT8,1);
+    const auto od=offset(pc2_time_field.c_str(),Field::FLOAT64,8);
+    const auto of=pc2_time_format=="relative_s" ? offset(pc2_time_field.c_str(),Field::FLOAT32,4) : -1;
+    const auto ou=pc2_time_format=="relative_ns" ? offset(pc2_time_field.c_str(),Field::UINT32,4) : -1;
+    if(ox<0 || oy<0 || oz<0 || oi<0 || (od<0 && of<0 && ou<0) || (reject_tag_mask && tag<0)) return -1;
     const double header_ns=double(int64_t(msg.header.stamp.sec)*1000000000LL+
                                   msg.header.stamp.nanosec);
     if(header_ns<0 || msg.header.stamp.nanosec>=1000000000u ||
@@ -227,9 +239,15 @@ private:
       const uint8_t *data=msg.data.data()+row*msg.row_step;
       for(size_t col=0;col<msg.width;++col,++index,data+=step) {
         double t;
-        std::memcpy(&t,data+ot,sizeof(t));
+        if(od>=0) std::memcpy(&t,data+od,sizeof(t));
+        else if(of>=0) { float value;std::memcpy(&value,data+of,4);t=value; }
+        else { uint32_t value;std::memcpy(&value,data+ou,4);t=value; }
         if(!std::isfinite(t)) continue;
-        if(t<header_ns-1e6 || t-header_ns>max_scan_duration*1e9) {
+        if(pc2_time_format=="absolute_s") t*=1e9;
+        else if(pc2_time_format=="relative_s") t=header_ns+t*1e9;
+        else if(pc2_time_format=="relative_ns") t+=header_ns;
+        if(!std::isfinite(t)) {cloud.clear();return -1;}
+        if(t<header_ns-max_overlap_s*1e9 || t-header_ns>max_scan_duration*1e9) {
           cloud.clear(); return -1;
         }
         if(t<start_ns) continue;

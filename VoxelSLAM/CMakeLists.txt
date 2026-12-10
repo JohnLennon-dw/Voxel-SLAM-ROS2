@@ -22,6 +22,10 @@ find_package(tf2 REQUIRED)
 find_package(tf2_ros REQUIRED)
 find_package(pcl_conversions REQUIRED)
 find_package(livox_ros_driver2 REQUIRED)
+option(VOXELSLAM_ENABLE_LEGACY_LIVOX "Enable SDK1 livox_interfaces subscription" OFF)
+if(VOXELSLAM_ENABLE_LEGACY_LIVOX)
+  find_package(livox_interfaces REQUIRED)
+endif()
 find_package(builtin_interfaces REQUIRED)
 
 # ---- third-party ----
@@ -44,6 +48,10 @@ set(ROS_DEPS
 add_executable(voxelslam src/voxelslam.cpp src/BTC.cpp)
 
 target_compile_definitions(voxelslam PRIVATE VOXELSLAM_WITH_LIVOX)
+if(VOXELSLAM_ENABLE_LEGACY_LIVOX)
+  target_compile_definitions(voxelslam PRIVATE VOXELSLAM_WITH_LEGACY_LIVOX)
+  list(APPEND ROS_DEPS livox_interfaces)
+endif()
 
 target_include_directories(voxelslam PRIVATE
   ${PCL_INCLUDE_DIRS}

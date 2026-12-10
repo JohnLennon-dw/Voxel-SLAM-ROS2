@@ -1,0 +1,7 @@
+/**:
+  ros__parameters:
+    General:
+      bagname: jungle_challenge
+      lidar_type: 0
+      lid_topic: /livox/lidar
+      imu_topic: /livox/imu
