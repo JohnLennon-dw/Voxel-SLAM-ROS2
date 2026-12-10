@@ -223,6 +223,8 @@ private:
     const auto ox=offset("x",Field::FLOAT32,4), oy=offset("y",Field::FLOAT32,4),
                oz=offset("z",Field::FLOAT32,4), oi=offset("intensity",Field::FLOAT32,4),
                tag=offset("tag",Field::UINT8,1);
+    const bool relative=pc2_time_format=="relative_ns" || pc2_time_format=="relative_s";
+    const double time_scale=(pc2_time_format=="relative_s" || pc2_time_format=="absolute_s") ? 1e9 : 1.0;
     const auto od=offset(pc2_time_field.c_str(),Field::FLOAT64,8);
     const auto of=pc2_time_format=="relative_s" ? offset(pc2_time_field.c_str(),Field::FLOAT32,4) : -1;
     const auto ou=pc2_time_format=="relative_ns" ? offset(pc2_time_field.c_str(),Field::UINT32,4) : -1;
@@ -243,9 +245,7 @@ private:
         else if(of>=0) { float value;std::memcpy(&value,data+of,4);t=value; }
         else { uint32_t value;std::memcpy(&value,data+ou,4);t=value; }
         if(!std::isfinite(t)) continue;
-        if(pc2_time_format=="absolute_s") t*=1e9;
-        else if(pc2_time_format=="relative_s") t=header_ns+t*1e9;
-        else if(pc2_time_format=="relative_ns") t+=header_ns;
+        t=t*time_scale+(relative ? header_ns : 0.0);
         if(!std::isfinite(t)) {cloud.clear();return -1;}
         if(t<header_ns-max_overlap_s*1e9 || t-header_ns>max_scan_duration*1e9) {
           cloud.clear(); return -1;
