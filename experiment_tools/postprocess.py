@@ -135,9 +135,9 @@ def result(case, info, *, keep_map=False, render_error=None):
         "map_top_verified":"PASS" if shots["top"] else "NOT_VERIFIED",
         "resource_statistics_available":"PASS" if metrics["peak_slam_rss_bytes"] else "NOT_VERIFIED",
         "timing_available":"PASS" if metrics.get("rolling_timing_final_ms") else "PARTIAL" if metrics["gba_s"] else "NOT_VERIFIED",
-        "gis_diagnostics":"N/A" if method not in ("D","M2","M3","M4","M2P","M4P") else "PASS" if metrics.get("spectrum_records") else "NOT_VERIFIED",
-        "gis_refinement":"N/A" if method not in ("M3","M4","M4P") else "PASS" if metrics.get("rms_splits") or metrics.get("sagitta_splits") else "PARTIAL",
-        "gis_weak_projection":"N/A" if method not in ("M2","M4","M2P","M4P") else "PASS" if metrics.get("weak_projection_scans") else "NOT_VERIFIED",
+        "gis_diagnostics":"N/A" if method not in ("D","M2","M3","M4","M2P","M4P","M2L","M4L") else "PASS" if metrics.get("spectrum_records") else "NOT_VERIFIED",
+        "gis_refinement":"N/A" if method not in ("M3","M4","M4P","M4L") else "PASS" if metrics.get("rms_splits") or metrics.get("sagitta_splits") else "PARTIAL",
+        "gis_weak_projection":"N/A" if method not in ("M2","M4","M2P","M4P","M2L","M4L") else "PASS" if metrics.get("weak_projection_scans") else "NOT_VERIFIED",
         "accuracy_evaluation_verified":accuracy["status"],
     }
     core=("build_verified","input_verified","slam_started","bag_playback_completed","initialization_completed",

@@ -18,7 +18,7 @@ SOURCES = {
     "driving":"driving", "m2td":"m2td_dl_gv_01",
     **{key:f"iilabs/{key}" for key in ("slippage","ramp","loop","elevator","nav_a_diff","nav_a_omni")},
 }
-VARIANTS = {"M0":"baseline","M1":"corrected",**{key:"gis_slam" for key in ("M1G","D","M2","M3","M4","M2P","M4P")}}
+VARIANTS = {"M0":"baseline","M1":"corrected",**{key:"gis_slam" for key in ("M1G","D","M2","M3","M4","M2P","M4P","M2L","M4L")}}
 
 
 def arguments():

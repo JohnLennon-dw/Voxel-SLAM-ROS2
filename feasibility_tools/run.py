@@ -37,6 +37,8 @@ MODES = {
     "M4": ("combined", "voxel_gis_ws", "gis_slam", "gis_combined"),
     "M2P": ("projection_partial", "voxel_gis_ws", "gis_slam", "gis_projection_partial"),
     "M4P": ("combined_partial", "voxel_gis_ws", "gis_slam", "gis_combined_partial"),
+    "M2L": ("projection_legacy_gate", "voxel_gis_ws", "gis_slam", "gis_projection_legacy_gate"),
+    "M4L": ("combined_legacy_gate", "voxel_gis_ws", "gis_slam", "gis_combined_legacy_gate"),
 }
 GIS_DEFAULTS = {
     "diagnostics": False, "project_weak_directions": False,
@@ -500,8 +502,8 @@ def run(key, mode, rate, *, name=None, expected_build=None):
         status = "PARTIAL" if capture.tail_seen and metrics["initialized"] and not faults and bag_exit==0 and not gba else "FAIL"
     elif not gba or not final or not metrics["online"].get("finite") or not metrics["global"].get("finite"):
         status = "PARTIAL"
-    elif metrics["resets"] or target != len(ends)-1 or (mode in {"M2","M4","M2P","M4P"} and not perf["weak_projection_scans"]) or (
-            mode in {"M3","M4","M4P"} and not (perf["rms_splits"] or perf["sagitta_splits"])):
+    elif metrics["resets"] or target != len(ends)-1 or (mode in {"M2","M4","M2P","M4P","M2L","M4L"} and not perf["weak_projection_scans"]) or (
+            mode in {"M3","M4","M4P","M4L"} and not (perf["rms_splits"] or perf["sagitta_splits"])):
         status = "PARTIAL"
     elif (metrics["online"].get("unmatched_count") or not metrics["online"].get("increasing")
           or not metrics["global"].get("increasing")

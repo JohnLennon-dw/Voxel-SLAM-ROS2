@@ -14,7 +14,7 @@ from scipy.spatial.transform import Rotation
 from data import ROOT, RESULTS, TEMP, write_json
 
 COLORS = {"M0":"#e69f00", "M1":"#56b4e9", "M1G":"#0072b2", "D":"#cc79a7",
-          "M2":"#009e73", "M3":"#d55e00", "M4":"#f0e442", "M2P":"#007c91", "M4P":"#8b5cf6"}
+          "M2":"#009e73", "M3":"#d55e00", "M4":"#f0e442", "M2P":"#007c91", "M4P":"#8b5cf6", "M2L":"#007a55", "M4L":"#985b29"}
 DARK = "#101921"
 SLATE = "#bad0df"
 
