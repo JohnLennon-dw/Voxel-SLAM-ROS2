@@ -11,6 +11,7 @@
       bagname: mid360_original
       lidar_type: 0
       blind: 0.5
+      blind_m: -1.0  # -1 retains legacy squared-distance threshold
       point_filter_num: 3
       extrinsic_tran: [-0.011, -0.02329, 0.04412]
       extrinsic_rota: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
@@ -60,6 +61,7 @@
       stream_timeout_s: 1.0
       max_imu_gap_s: 0.02
       max_scan_s: 0.11
+      max_overlap_s: 0.001
       verify_timebase: true
     Model:
       correct_covariance: true

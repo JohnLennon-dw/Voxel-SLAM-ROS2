@@ -2,6 +2,9 @@
 #define FEATURE_POINT_HPP
 
 #include "tools.hpp"
+#include <cstring>
+#include <algorithm>
+#include <limits>
 #include <pcl_conversions/pcl_conversions.h>
 #include <sensor_msgs/msg/point_cloud2.hpp>
 #ifdef VOXELSLAM_WITH_LIVOX
@@ -11,7 +14,7 @@
 typedef pcl::PointXYZINormal PointType;
 using namespace std;
 
-enum LID_TYPE{LIVOX, VELODYNE, OUSTER, HESAI, ROBOSENSE, TARTANAIR};
+enum LID_TYPE{LIVOX, VELODYNE, OUSTER, HESAI, ROBOSENSE, TARTANAIR, LIVOX_PC2};
 
 namespace velodyne_ros {
   struct EIGEN_ALIGN16 Point {
@@ -103,10 +106,13 @@ public:
   bool verify_timebase=true;
   double blind = 1;
   double omega_l = 3610;
+  double frame_end_time = -1; // raw scan end, independent of point selection
+  double max_scan_duration = 0.11, max_overlap_s = 0.001;
 
 #ifdef VOXELSLAM_WITH_LIVOX
   double process(const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
   {
+    frame_end_time = -1;
     livox_handler(msg, pl_full);
     return toSec(msg->header.stamp);
   }
@@ -114,9 +120,12 @@ public:
 
   double process(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
   {
+    frame_end_time = -1;
     double t0 = toSec(msg->header.stamp);
     switch(lidar_type)
     {
+    case LIVOX_PC2:
+      return livox_pc2_handler(*msg, pl_full);
     case VELODYNE:
       velodyne_handler(msg, pl_full);
       break;
@@ -139,7 +148,7 @@ public:
 
     default:
       printf("Lidar Type Error\n");
-      exit(0);
+      return -1;
     }
 
     return t0;
@@ -153,6 +162,10 @@ public:
     if(verify_timebase && msg->timebase!=ns) return;
     int plsize = msg->point_num;
     pl_full.reserve(plsize);
+    uint32_t max_offset=0;
+    for(const auto &point:msg->points) max_offset=std::max(max_offset,point.offset_time);
+    if(max_offset*1e-9>max_scan_duration) return;
+    frame_end_time=toSec(msg->header.stamp)+max_offset*1e-9;
 
     for(int i=0; i<plsize; i++)
     {
@@ -177,6 +190,66 @@ public:
 
   }
 #endif
+
+  // Explicit contract: Livox absolute nanoseconds, little-endian FLOAT64 time.
+  // Field offsets are discovered once per layout; no per-point field lookup.
+private:
+  double last_livox_pc2_point_ns=-1;
+  double livox_pc2_handler(const sensor_msgs::msg::PointCloud2 &msg,
+                           pcl::PointCloud<PointType> &cloud)
+  {
+    using Field=sensor_msgs::msg::PointField;
+    const size_t step=msg.point_step;
+    if(msg.is_bigendian || !step || !msg.width || !msg.height ||
+       msg.row_step<size_t(msg.width)*step ||
+       msg.height>msg.data.size()/msg.row_step || point_filter_num<=0)
+      return -1;
+    const auto offset=[&](const char *name,uint8_t type,size_t bytes)->int64_t {
+      for(const auto &field:msg.fields)
+        if(field.name==name && field.datatype==type && field.count==1 &&
+           size_t(field.offset)<=step && bytes<=step-size_t(field.offset))
+          return field.offset;
+      return -1;
+    };
+    const auto ox=offset("x",Field::FLOAT32,4), oy=offset("y",Field::FLOAT32,4),
+               oz=offset("z",Field::FLOAT32,4), oi=offset("intensity",Field::FLOAT32,4),
+               ot=offset("timestamp",Field::FLOAT64,8), tag=offset("tag",Field::UINT8,1);
+    if(ox<0 || oy<0 || oz<0 || oi<0 || ot<0 || (reject_tag_mask && tag<0)) return -1;
+    const double header_ns=double(int64_t(msg.header.stamp.sec)*1000000000LL+
+                                  msg.header.stamp.nanosec);
+    if(header_ns<0 || msg.header.stamp.nanosec>=1000000000u ||
+       last_livox_pc2_point_ns-header_ns>max_overlap_s*1e9) return -1;
+    const double start_ns=std::max(header_ns,last_livox_pc2_point_ns);
+    double end_ns=start_ns;
+    size_t index=0;
+    cloud.reserve(size_t(msg.width)*msg.height/point_filter_num+1);
+    for(size_t row=0;row<msg.height;++row) {
+      const uint8_t *data=msg.data.data()+row*msg.row_step;
+      for(size_t col=0;col<msg.width;++col,++index,data+=step) {
+        double t;
+        std::memcpy(&t,data+ot,sizeof(t));
+        if(!std::isfinite(t)) continue;
+        if(t<header_ns-1e6 || t-header_ns>max_scan_duration*1e9) {
+          cloud.clear(); return -1;
+        }
+        if(t<start_ns) continue;
+        end_ns=std::max(end_ns,t);
+        if(index%point_filter_num || (reject_tag_mask && (data[tag]&reject_tag_mask))) continue;
+        PointType p{};
+        std::memcpy(&p.x,data+ox,4); std::memcpy(&p.y,data+oy,4);
+        std::memcpy(&p.z,data+oz,4); std::memcpy(&p.intensity,data+oi,4);
+        if(!std::isfinite(p.x)||!std::isfinite(p.y)||!std::isfinite(p.z)||
+           !std::isfinite(p.intensity)||p.x*p.x+p.y*p.y+p.z*p.z<=blind) continue;
+        p.curvature=float((t-start_ns)*1e-9);
+        cloud.push_back(p);
+      }
+    }
+    if(cloud.empty() || !(end_ns>start_ns)) { cloud.clear(); return -1; }
+    last_livox_pc2_point_ns=end_ns;
+    frame_end_time=end_ns*1e-9;
+    return start_ns*1e-9;
+  }
+public:
 
   void velodyne_handler(const sensor_msgs::msg::PointCloud2::ConstSharedPtr &msg, pcl::PointCloud<PointType> &pl_full)
   {

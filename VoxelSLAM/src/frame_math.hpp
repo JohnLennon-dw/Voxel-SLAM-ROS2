@@ -14,6 +14,14 @@ inline Mat point_covariance(const Mat &R,const Mat &point_cov,const Mat &skew_bo
                             const Mat &rotation_cov,const Mat &position_cov) {
   return R*(point_cov+skew_body*rotation_cov*skew_body.transpose())*R.transpose()+position_cov;
 }
+// Right rotation perturbation and world translation, including their cross blocks.
+inline Mat point_covariance(const Mat &R,const Mat &point_cov,const Mat &skew_body,
+                            const Eigen::Matrix<double,6,6> &pose_cov) {
+  Eigen::Matrix<double,3,6> J;
+  J.leftCols<3>()=-R*skew_body; J.rightCols<3>().setIdentity();
+  Mat result=R*point_cov*R.transpose()+J*pose_cov*J.transpose();
+  return (result+result.transpose()).eval()*0.5;
+}
 inline Pose pose(const Mat &R,const Vec &p) {
   Pose t=Pose::Identity(); t.linear()=R; t.translation()=p; return t;
 }

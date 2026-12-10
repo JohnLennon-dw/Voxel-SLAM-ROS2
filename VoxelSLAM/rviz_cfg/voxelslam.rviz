@@ -24,6 +24,7 @@ Visualization Manager:
     - Class: rviz_default_plugins/PointCloud2
       Name: Scan
       Enabled: true
+      Decay Time: 1000
       Topic:
         Value: /map_scan
         Depth: 5
@@ -31,8 +32,11 @@ Visualization Manager:
         Reliability Policy: Reliable
       Style: Points
       Size (Pixels): 2
-      Color Transformer: FlatColor
-      Color: 255; 255; 255
+      Color Transformer: AxisColor
+      Axis: Z
+      Autocompute Value Bounds: true
+      Use Rainbow: true
+      Use Fixed Frame: true
     - Class: rviz_default_plugins/PointCloud2
       Name: CurrentMap
       Enabled: true
@@ -44,20 +48,29 @@ Visualization Manager:
       Style: Points
       Size (Pixels): 2
       Color Transformer: AxisColor
-    - Class: rviz_default_plugins/Path
-      Name: Corrected
+    - Class: rviz_default_plugins/PointCloud2
+      Name: PreviousMap
       Enabled: true
       Topic:
-        Value: /slam_path_corrected
-        Depth: 1
-      Color: 235; 109; 50
-    - Class: rviz_default_plugins/Path
-      Name: Local
+        Value: /map_pmap
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: Intensity
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Path
       Enabled: true
       Topic:
-        Value: /slam_path_continuous
-        Depth: 1
-      Color: 68; 194; 237
+        Value: /map_path
+        Depth: 5
+        Durability Policy: Volatile
+        Reliability Policy: Reliable
+      Style: Points
+      Size (Pixels): 4
+      Color Transformer: FlatColor
+      Color: 255; 0; 0
   Global Options:
     Background Color: 48; 48; 48
     Fixed Frame: map

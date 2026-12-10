@@ -791,6 +791,10 @@ public:
     get_param<int>(n, "General/lidar_type", feat.lidar_type, 0);
     get_param<double>(n, "General/blind", feat.blind, 0.1);
     get_param<int>(n, "General/point_filter_num", feat.point_filter_num, 3);
+    double blind_m=-1;
+    get_param<double>(n,"General/blind_m",blind_m,-1.0);
+    if(!std::isfinite(blind_m) || (blind_m<0 && blind_m!=-1)) throw std::invalid_argument("Invalid blind_m");
+    if(blind_m>=0) feat.blind=blind_m*blind_m; // legacy blind is squared distance
     get_param<vector<double>>(n, "General/extrinsic_tran", vecT, vector<double>());
     get_param<vector<double>>(n, "General/extrinsic_rota", vecR, vector<double>());
     get_param<int>(n, "General/is_save_map", is_save_map, 0);
@@ -800,10 +804,14 @@ public:
     if(feat.reject_tag_mask<0 || feat.reject_tag_mask>255) throw std::invalid_argument("Invalid Livox tag mask");
     get_param<double>(n,"Sync/max_imu_gap_s",max_imu_gap_s,0.02);
     get_param<double>(n,"Sync/max_scan_s",max_scan_s,0.11);
+    feat.max_scan_duration=max_scan_s;
+    get_param<double>(n,"Sync/max_overlap_s",feat.max_overlap_s,0.001);
+    if(!std::isfinite(feat.max_overlap_s) || feat.max_overlap_s<0 || feat.max_overlap_s>=max_scan_s)
+      throw std::invalid_argument("Invalid scan overlap tolerance");
     get_param<double>(n,"Sync/stream_timeout_s",stream_timeout_s,1.0);
     if(!std::isfinite(stream_timeout_s) || !(stream_timeout_s>0))
       throw std::invalid_argument("Sync.stream_timeout_s must be finite and positive");
-    if(vecT.size()!=3 || vecR.size()!=9 || feat.point_filter_num<=0 || !(feat.blind>=0) ||
+    if(feat.lidar_type<LIVOX || feat.lidar_type>LIVOX_PC2 || vecT.size()!=3 || vecR.size()!=9 || feat.point_filter_num<=0 || !(feat.blind>=0) ||
        !(max_imu_gap_s>0 && max_scan_s>0))
       throw std::invalid_argument("Invalid extrinsic dimensions, sampling or timing");
     sub_imu = n->create_subscription<sensor_msgs::msg::Imu>(
@@ -956,7 +964,7 @@ public:
       {
         pointVar &pv = pptr->at(i);
         Eigen::Matrix3d phat = hat(pv.pnt);
-        Eigen::Matrix3d var_world = correct_covariance ? review::point_covariance(x_curr.R,pv.var,phat,rot_var,tsl_var)
+        Eigen::Matrix3d var_world = correct_covariance ? review::point_covariance(x_curr.R,pv.var,phat,x_curr.cov.block<6,6>(0,0))
               : Eigen::Matrix3d(x_curr.R * pv.var * x_curr.R.transpose() + phat * rot_var * phat.transpose() + tsl_var);
         Eigen::Vector3d wld = x_curr.R * pv.pnt + x_curr.p;
 

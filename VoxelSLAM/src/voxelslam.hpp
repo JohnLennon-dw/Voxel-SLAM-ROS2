@@ -110,8 +110,8 @@ void get_param(const rclcpp::Node::SharedPtr &n, const std::string &name, T &val
 mutex mBuf;
 Features feat;
 deque<sensor_msgs::msg::Imu::SharedPtr> imu_buf;
-deque<pcl::PointCloud<PointType>::Ptr> pcl_buf;
-deque<double> time_buf;
+struct LidarFrame { pcl::PointCloud<PointType>::Ptr cloud; double begin, end; };
+deque<LidarFrame> pcl_buf;
 
 double imu_last_time = -1;
 int point_notime = 0;
@@ -161,7 +161,11 @@ void pcl_handler(T &msg)
     input_fault="invalid_cloud";
   else if(start<=last_pcl_time) input_fault="lidar_time_regression";
   else if(pcl_buf.size()>=20) input_fault="lidar_overflow";
-  else { last_pcl_time=start; time_buf.push_back(start); pcl_buf.push_back(cloud); }
+  else {
+    const double end=feat.frame_end_time>=0 ? feat.frame_end_time : start+points.back().curvature;
+    if(!std::isfinite(end) || (!point_notime && (!(end>start) || end-start>max_scan_s+1e-6))) input_fault="invalid_scan_end";
+    else { last_pcl_time=start; pcl_buf.push_back({cloud,start,end}); }
+  }
 }
 
 bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<ImuPtr> &imus, IMUEKF &ekf)
@@ -191,10 +195,10 @@ bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<ImuPtr> &imus,
     return false;
   }
   cloud_wait=-1;
-  double begin=time_buf.front(), end=begin+pcl_buf.front()->back().curvature;
+  double begin=pcl_buf.front().begin, end=pcl_buf.front().end;
   static double prior=-1;
   if(point_notime) {
-    if(prior<0) { prior=begin; time_buf.pop_front(); pcl_buf.pop_front(); return false; }
+    if(prior<0) { prior=begin; pcl_buf.pop_front(); return false; }
     end=begin; begin=prior;
   }
   if(!(end>begin) || (previous_end>=0 && begin<previous_end-1e-6))
@@ -212,7 +216,7 @@ bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<ImuPtr> &imus,
   auto at=[](const ImuPtr &m){return toSec(m->header.stamp);};
   if(previous_end<0 && at(imu_buf.front())>begin) {
     if(at(imu_buf.front())-begin>1.0) return fail("clock_mismatch");
-    time_buf.pop_front(); pcl_buf.pop_front();
+    pcl_buf.pop_front();
     guard.unlock(); report_status("waiting_for_left_boundary"); return false;
   }
   size_t count=0;
@@ -224,7 +228,7 @@ bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<ImuPtr> &imus,
   ekf.pcl_beg_time=begin; ekf.pcl_end_time=end;
   prior=end;
   previous_end=end; previous_sample=at(imu_buf[count-1]);
-  pl_ptr=pcl_buf.front(); pcl_buf.pop_front(); time_buf.pop_front();
+  pl_ptr=pcl_buf.front().cloud; pcl_buf.pop_front();
   // Keep the right bracket queued for the next scan, but expose its measurement
   // for interpolation of the current scan endpoint.
   ekf.right_imu=imu_buf[count];
@@ -282,7 +286,7 @@ void pvec_update(PVecPtr pptr, IMUST &x_curr, PLV(3) &pwld)
   for(pointVar &pv: *pptr)
   {
     Eigen::Matrix3d phat = hat(pv.pnt);
-    pv.var = correct_covariance ? review::point_covariance(x_curr.R,pv.var,phat,rot_var,tsl_var)
+    pv.var = correct_covariance ? review::point_covariance(x_curr.R,pv.var,phat,x_curr.cov.block<6,6>(0,0))
               : Eigen::Matrix3d(x_curr.R * pv.var * x_curr.R.transpose() + phat * rot_var * phat.transpose() + tsl_var);
     pwld.push_back(x_curr.R * pv.pnt + x_curr.p);
   }
