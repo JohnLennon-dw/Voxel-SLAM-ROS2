@@ -192,7 +192,7 @@ public:
 #endif
 
   // Explicit contract: Livox absolute nanoseconds, little-endian FLOAT64 time.
-  // Field offsets are discovered once per layout; no per-point field lookup.
+  // Field offsets are discovered once per message; no per-point field lookup.
 private:
   double last_livox_pc2_point_ns=-1;
   double livox_pc2_handler(const sensor_msgs::msg::PointCloud2 &msg,

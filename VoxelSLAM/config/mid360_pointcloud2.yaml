@@ -75,12 +75,14 @@
     Output:
       use_base_link: false
       static_tf: false
-      path_map: false
-      path_odom: false
-      path_limit: 300
-      path_stride: 5
+      path_map: true
+      path_odom: true
+      path_limit: 5000
+      path_stride: 1
       path_hz: 1.0
-      global_map: true
+      global_map: false # legacy chunked global map; use bounded final snapshot instead
+      final_snapshot: true
+      final_map_max_points: 1000000
       scan: true
       increment: true
       debug: false

@@ -42,7 +42,8 @@ using namespace std;
 using PubCloud = rclcpp::Publisher<sensor_msgs::msg::PointCloud2>::SharedPtr;
 rclcpp::Node::SharedPtr g_node;
 std::shared_ptr<tf2_ros::TransformBroadcaster> g_tf_br;
-PubCloud pub_scan, pub_cmap, pub_init, pub_pmap;
+PubCloud pub_scan, pub_cmap, pub_init, pub_pmap, pub_final_map;
+int final_map_max_points=1000000;
 
 rclcpp::Publisher<nav_msgs::msg::Odometry>::SharedPtr pub_odom;
 rclcpp::Subscription<sensor_msgs::msg::Imu>::SharedPtr sub_imu;

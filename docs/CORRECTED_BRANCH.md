@@ -18,3 +18,5 @@ No ROS2 compilation or bag execution has been performed for this branch.
 Use config/mid360_pointcloud2.yaml for the public absolute-ns bag.
 Compile in a separate workspace. Verify full frame processing, endpoint coverage,
 no input faults, map/trajectory export and GBA. Compare latency and RSS.
+
+Optional /map_global publishes a bounded single snapshot after final GBA (not a full-resolution export and not including unmarginalized tail). Reliable transient-local publication waits up to 2 s for acknowledgements before shutdown; no guarantee of late subscribers after process exit. PC2 profile enables this output and the navigation Path display. Legacy chunked map disabled in that profile to avoid duplicate publication. Full saved PCD/pose files remain authoritative.

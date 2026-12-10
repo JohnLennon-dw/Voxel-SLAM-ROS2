@@ -44,6 +44,30 @@ public:
     pub_pl_func(pcl_send, pub_cmap, x_buf[mgsize-1].t);
   }
 
+  // A single bounded snapshot, independent of the legacy chunked map topics.
+  void pub_final_snapshot(const vector<vector<Keyframe*>*> &submaps,const vector<int> &ids)
+  {
+    if(!pub_final_map || !rclcpp::ok()) return;
+    size_t total=0;
+    for(int id:ids) for(const auto *kf:*submaps.at(id)) total+=kf->plptr->size();
+    const size_t cap=static_cast<size_t>(final_map_max_points);
+    const size_t stride=std::max<size_t>(1,total/cap+(total%cap!=0));
+    pcl::PointCloud<pcl::PointXYZI> cloud; cloud.reserve(std::min(total,cap));
+    size_t index=0;
+    for(int id:ids) for(const auto *kf:*submaps.at(id)) for(const auto &p:kf->plptr->points) {
+      if(index++%stride) continue;
+      const Eigen::Vector3d w=kf->x0.R*Eigen::Vector3d(p.x,p.y,p.z)+kf->x0.p;
+      if(!w.allFinite()) continue;
+      pcl::PointXYZI out{}; out.x=w.x(); out.y=w.y(); out.z=w.z(); out.intensity=id;
+      cloud.push_back(out);
+    }
+    cloud.width=cloud.size(); cloud.height=1;
+    sensor_msgs::msg::PointCloud2 msg; pcl::toROSMsg(cloud,msg);
+    msg.header.frame_id=g_world_frame; msg.header.stamp=g_node->now();
+    pub_final_map->publish(msg);
+    RCLCPP_INFO(g_node->get_logger(),"Final optimized keyframe snapshot: %zu of %zu points (stride %zu)",cloud.size(),total,stride);
+  }
+
   void pub_globalmap(vector<vector<Keyframe*>*> &relc_submaps, vector<int> &ids, PubCloud &pub)
   {
     if(!navigation.global_map || !wanted(pub)) return;
@@ -2411,6 +2435,7 @@ public:
       build_graph(initial, graph, cur_id, lp_edges, odom_noise, ids, stepsizes, 0);
 
       topDownProcess(initial, graph, ids, stepsizes);
+      ResultOutput::instance().pub_final_snapshot(multimap_keyframes,ids);
     }
 
     if(is_save_map)
@@ -2846,6 +2871,11 @@ int main(int argc, char **argv)
     pub_cmap=g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_cmap",qos);
   if(navigation.global_map)
     pub_pmap=g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_pmap",qos);
+  bool final_snapshot=false;
+  get_param<bool>(g_node,"Output/final_snapshot",final_snapshot,false);
+  get_param<int>(g_node,"Output/final_map_max_points",final_map_max_points,1000000);
+  if(final_map_max_points<1 || final_map_max_points>5000000) throw std::invalid_argument("Invalid final_map_max_points");
+  if(final_snapshot) pub_final_map=g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_global",rclcpp::QoS(1).reliable().transient_local());
   if(navigation.scan)
     pub_scan=g_node->create_publisher<sensor_msgs::msg::PointCloud2>("/map_scan",qos);
   if(navigation.debug)
@@ -2891,6 +2921,9 @@ int main(int argc, char **argv)
     vs.loop_done=true;
     thread_gba.join();
 
+    if(pub_final_map && rclcpp::ok() && !worker_failed &&
+       !pub_final_map->wait_for_all_acked(std::chrono::seconds(2)))
+      RCLCPP_WARN(g_node->get_logger(),"Final map acknowledgement timed out; use saved map files");
     exec.cancel();
     spin_thread.join();
     exec.remove_node(g_node);
@@ -2901,7 +2934,7 @@ int main(int argc, char **argv)
 #ifdef VOXELSLAM_WITH_LIVOX
   sub_pcl_livox.reset();
 #endif
-  pub_scan.reset(); pub_cmap.reset(); pub_init.reset(); pub_pmap.reset();
+  pub_scan.reset(); pub_cmap.reset(); pub_init.reset(); pub_pmap.reset(); pub_final_map.reset();
   pub_odom.reset(); pub_status.reset();
   navigation=Navigation{};
   g_tf_br.reset(); g_node.reset();

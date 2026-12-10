@@ -60,17 +60,30 @@ Visualization Manager:
       Size (Pixels): 2
       Color Transformer: Intensity
     - Class: rviz_default_plugins/PointCloud2
-      Name: Path
+      Name: FinalGlobalMap
+      Enabled: true
+      Decay Time: 0
+      Topic:
+        Value: /map_global
+        Depth: 1
+        Durability Policy: Transient Local
+        Reliability Policy: Reliable
+      Style: Points
+      Size (Pixels): 2
+      Color Transformer: AxisColor
+      Axis: Z
+      Use Rainbow: true
+    - Class: rviz_default_plugins/Path
+      Name: OptimizedPath
       Enabled: true
       Topic:
-        Value: /map_path
+        Value: /slam_path_corrected
         Depth: 5
         Durability Policy: Volatile
         Reliability Policy: Reliable
-      Style: Points
-      Size (Pixels): 4
-      Color Transformer: FlatColor
       Color: 255; 0; 0
+      Line Style: Lines
+      Buffer Length: 1
   Global Options:
     Background Color: 48; 48; 48
     Fixed Frame: map
