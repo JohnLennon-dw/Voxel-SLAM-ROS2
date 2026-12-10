@@ -90,6 +90,71 @@ def reconstruct(key, name):
     })
 
 
+
+def render_session_archives(case, maps, archives):
+    """Diagnostic screenshots in independent local gauges, never a global map."""
+    output=case/"session_maps"
+    output.mkdir(exist_ok=True)
+    evidence=[]
+    for entry in archives:
+        name=entry["name"]
+        record=dict(session=name,pcds=entry["pcds"],status="FAIL",
+                    coordinate_frame="independent session gauge; pre-final-GBA")
+        evidence.append(record)
+        poses=read_poses(maps/name/"session_local_poses.txt")
+        paths=sorted((maps/name).glob("*.pcd"),key=lambda p:int(p.stem))
+        if (not len(poses) or len(poses)!=len(paths) or
+            [int(p.stem) for p in paths]!=list(range(len(poses))) or
+            not np.isfinite(poses).all() or np.any(np.diff(poses[:,0])<=0) or
+            np.max(np.abs(np.linalg.norm(poses[:,4:8],axis=1)-1))>1e-3):
+            record["reason"]="Invalid or incomplete session pose/PCD correspondence"
+            continue
+        rots=Rotation.from_quat(poses[:,4:8]).as_matrix()
+        stride=max(1,sum(max(0,(p.stat().st_size-200)//16) for p in paths)//100000)
+        points=[]; size=0
+        low=np.full(3,np.inf); high=np.full(3,-np.inf)
+        for p,pose,rot in zip(paths,poses,rots):
+            world=read_scan(p)@rot.T+pose[1:4]
+            if len(world):
+                low=np.minimum(low,world.min(axis=0))
+                high=np.maximum(high,world.max(axis=0))
+                points.append(world[(-size)%stride::stride])
+            size+=len(world)
+        if not size or not points:
+            record["reason"]="No valid map points"
+            continue
+        cloud=np.concatenate(points)
+        if not len(cloud):
+            record["reason"]="No render points"
+            continue
+        corners=np.array([[x,y,z] for x in (low[0],high[0]) for y in (low[1],high[1]) for z in (low[2],high[2])])
+        colors=np.percentile(cloud[:,2],[2,98])
+        if colors[1]-colors[0]<1e-6:
+            colors+=np.array([-1,1])
+        camera={}
+        for label,view in CAMERAS.items():
+            projected=corners@view.T
+            bounds=axes_bounds(projected.min(axis=0),projected.max(axis=0))
+            fig,ax=plt.subplots(figsize=(10,8),facecolor=DARK)
+            try:
+                draw(ax,cloud,poses[:,1:4],view,bounds,colors)
+                ax.set_title(f"{case.name} / {name} · local session (not GBA)",color=SLATE)
+                image=output/f"{name}_{label}.png"
+                fig.savefig(image,dpi=100,facecolor=DARK)
+                from PIL import Image
+                with Image.open(image) as im:
+                    im.verify()
+                with Image.open(image) as im:
+                    if im.width<600 or im.height<400 or im.convert("L").getextrema()[0]==im.convert("L").getextrema()[1]:
+                        raise ValueError("Empty diagnostic rendering")
+                camera[label]=dict(bounds_m=bounds,world_to_camera_rotation=view.tolist(),
+                                   image=str(image.relative_to(case)))
+            finally:
+                plt.close(fig)
+        record.update(status="PASS",points=size,render_points=len(cloud),stride=stride,
+                      cameras=camera,min_xyz_m=low.tolist(),max_xyz_m=high.tolist())
+    return evidence
+
 def common_transform(pose, baseline):
     if not len(pose) or not len(baseline):
         return np.eye(3), np.zeros(3), None

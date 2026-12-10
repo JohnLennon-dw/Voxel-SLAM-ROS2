@@ -14,7 +14,7 @@ from data import write_json
 import render
 from PIL import Image
 from evaluation import evaluate_case, read_tum, self_test
-from coverage import coverage
+from result_coverage import coverage
 
 OUT=Path(os.environ.get("VOXEL_EXPERIMENT_RESULTS",str(ROOT/"e2e_test_results"))).expanduser().resolve()
 TEMP=Path(os.environ.get("VOXEL_EXPERIMENT_TEMP",str(ROOT/"e2e_test_tmp"))).expanduser().resolve()
@@ -171,8 +171,19 @@ def result(case, info, *, keep_map=False, render_error=None):
     write_json(case/"acceptance.json",acceptance)
     # Only clean partial maps after every marginalized fragment has a local
     # session pose archive. Otherwise keep for investigation within the budget.
-    archive_complete=sum(s["pcds"] for s in metrics.get("local_session_archives",[]) if s["poses"]==s["pcds"])==metrics["map_fragment_count"]
-    if collected and not keep_map and (integrity["full_run_integrity"]=="PASS" or archive_complete):
+    archives=metrics.get("local_session_archives",[])
+    archive_complete=False
+    if metrics.get("resets") and archives:
+        try:
+            evidence=render.render_session_archives(case,clean/"maps",archives)
+            write_json(case/"local_session_map_statistics.json",evidence)
+            archive_complete=(sum(s["pcds"] for s in evidence if s["status"]=="PASS")==metrics["map_fragment_count"] and
+                              all(s["status"]=="PASS" for s in evidence))
+        except Exception:
+            (case/"session_visualization_error.txt").write_text(traceback.format_exc())
+    checks["session_archive_verified"]="PASS" if archive_complete else "PARTIAL" if metrics.get("resets") else "N/A"
+    write_json(case/"acceptance.json",acceptance)
+    if not keep_map and ((collected and integrity["full_run_integrity"]=="PASS") or archive_complete):
         maps=clean/"maps"
         if maps.exists():
             shutil.rmtree(maps)
@@ -200,7 +211,7 @@ def result(case, info, *, keep_map=False, render_error=None):
     write_json(case/"manifest.json",manifest)
     loop=metrics.get("loop_edge_file_records")
     summary = [f"# {case.name}","",
-        f"算法 {algorithm}，工具链 {toolchain}，结果完整性 {integrity[\"full_run_integrity\"]}。",
+        f"算法 {algorithm}，工具链 {toolchain}，结果完整性 {integrity['full_run_integrity']}。",
         f"在线位姿 {metrics['online']['count']}，在线全局修正位姿 {metrics['map_online']['count']}，最终优化位姿 {metrics['global']['count']}。",
         f"最后有效扫描确认 {metrics['last_usable_scan_observed']}，重置 {metrics['resets']} 次，退化状态转换 {metrics.get('degraded_transitions','N/A')} 次。",
         f"GBA {metrics['gba_s']} 秒，回环正候选 {metrics['loop_btc_positive_candidates']}，接受边 {loop if loop is not None else 'N/A'}。",

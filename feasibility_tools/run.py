@@ -515,6 +515,10 @@ def run(key, mode, rate, *, name=None, expected_build=None):
         "runtime_status":status,"map_visualization":"pending","case":mode,"reason":reason})
     manifest.update(ended=now(),disk_free_after_bytes=shutil.disk_usage(TEMP).free)
     write_json(output/"manifest.json",manifest)
+    # Preserve per-scan tracking gate evidence separately from high-volume logs.
+    gate_lines=[line for line in log.splitlines() if line.startswith("GIS_TRACK ")]
+    if gate_lines:
+        (output/"tracking_gate.txt").write_text("\n".join(gate_lines)+"\n")
     relevant = [line for line in log.splitlines() if re.search(
         r"Input stopped|^Reset|\bReset\b|Exception|\[ERROR\]|Find Loop|^score:|addedge:|loop update:|gba_flag enter|GBA opt:|init time:|no data|GBAsize|I/O|failure",line)]
     (output/"runtime_evidence.txt").write_text("\n".join(
