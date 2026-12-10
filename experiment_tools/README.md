@@ -27,3 +27,7 @@ python3 experiment_tools/run_experiment.py --dataset slippage --method M4 --dura
 第二阶段报告覆盖 6 组短片。其他组合已有第一阶段短时启动记录，整段回放与真实回环仍待运行验证。若重建地图只对应优化后的一个会话，依据 `map_statistics.json` 和 `trajectory_segments.json` 检查覆盖区间。
 
 手动逐窗口的 ROS2 话题查看请见 [终端冒烟手册](../MANUAL_SMOKE_TEST.md)。
+
+## Candidate review experiments
+
+Install these tool files into the actual SLAM_Research root, not run from the Git worktree. The local smoke_test_tools/prepare.py and original data/env are required; the smoke converter is not present in this repository snapshot. Preserve historical provenance and results. After checking out the exact candidate SHA in the matching algorithm workspace, build with `python3 experiment_tools/build_review.py gis_slam --commit <exact-sha>`. Use `--build-provenance review_build_provenance.json` for candidate runs. Set VOXEL_EXPERIMENT_RESULTS and VOXEL_EXPERIMENT_TEMP to separate directories for the review round. M2P and M4P use the bounded grace overlays and need the candidate GIS build. Coverage is reported separately from successful tool execution. Disconnected local session TUM files are retained without claiming global optimization. The legacy report summarizer remains stage-two-specific.

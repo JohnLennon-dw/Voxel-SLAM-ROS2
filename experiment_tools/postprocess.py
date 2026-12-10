@@ -2,6 +2,7 @@
 import argparse
 import csv
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
@@ -13,9 +14,10 @@ from data import write_json
 import render
 from PIL import Image
 from evaluation import evaluate_case, read_tum, self_test
+from coverage import coverage
 
-OUT=ROOT/"e2e_test_results"
-TEMP=ROOT/"e2e_test_tmp"
+OUT=Path(os.environ.get("VOXEL_EXPERIMENT_RESULTS",str(ROOT/"e2e_test_results"))).expanduser().resolve()
+TEMP=Path(os.environ.get("VOXEL_EXPERIMENT_TEMP",str(ROOT/"e2e_test_tmp"))).expanduser().resolve()
 
 
 def read(file):
@@ -88,7 +90,7 @@ def result(case, info, *, keep_map=False, render_error=None):
         return
     manifest=read(case/"manifest.json")
     prior=read(case/"acceptance.json")
-    prior.pop("runtime_status",None)
+    runtime_status=prior.get("runtime_status",prior.get("runner_status"))
     mapstats=read(case/"map_statistics.json")
     if mapstats.get("status")=="reconstructed":
         mapstats.update(unmatched_fragments=max(0,metrics["map_fragment_count"]-mapstats["scan_count"]),
@@ -106,6 +108,10 @@ def result(case, info, *, keep_map=False, render_error=None):
         accuracy={"status":"FAIL","reason":str(exc)}
         (case/"evaluation_error.txt").write_text(traceback.format_exc())
     write_json(case/"accuracy.json",accuracy)
+    import yaml
+    params=yaml.safe_load((case/"effective.yaml").read_text())["/**"]["ros__parameters"]
+    integrity=coverage(metrics,mapstats,int(params["LocalBA"]["win_size"]))
+    write_json(case/"coverage.json",integrity)
     saved=metrics["global_optimization_completed"]
     method=metrics["method"]
     checks={
@@ -120,35 +126,42 @@ def result(case, info, *, keep_map=False, render_error=None):
         "finish_request_accepted":"PASS" if metrics["finish_parameter_succeeded"] else "NOT_VERIFIED",
         "global_optimization_verified":"PASS" if saved else "N/A" if metrics["global_optimization_skip_no_data"] else "FAIL",
         "global_trajectory_valid":"PASS" if valid_tum(case,"global") and saved else "NOT_VERIFIED",
+        "global_trajectory_coverage":integrity["marginalized_trajectory_coverage"],
+        "map_fragment_coverage":integrity["saved_fragment_association"],
+        "full_run_integrity":integrity["full_run_integrity"],
+        "slam_normal_exit":"PASS" if metrics.get("slam_exit")==0 and not metrics.get("lifecycle_error") else "FAIL",
         "map_reconstruction_verified":"PASS" if mapstats.get("status")=="reconstructed" and saved else "NOT_VERIFIED",
         "map_overview_verified":"PASS" if shots["overview"] else "NOT_VERIFIED",
         "map_top_verified":"PASS" if shots["top"] else "NOT_VERIFIED",
         "resource_statistics_available":"PASS" if metrics["peak_slam_rss_bytes"] else "NOT_VERIFIED",
         "timing_available":"PASS" if metrics.get("rolling_timing_final_ms") else "PARTIAL" if metrics["gba_s"] else "NOT_VERIFIED",
-        "gis_diagnostics":"N/A" if method not in ("D","M2","M3","M4") else "PASS" if metrics.get("spectrum_records") else "NOT_VERIFIED",
-        "gis_refinement":"N/A" if method not in ("M3","M4") else "PASS" if metrics.get("rms_splits") or metrics.get("sagitta_splits") else "PARTIAL",
-        "gis_weak_projection":"N/A" if method not in ("M2","M4") else "PASS" if metrics.get("weak_projection_scans") else "NOT_VERIFIED",
+        "gis_diagnostics":"N/A" if method not in ("D","M2","M3","M4","M2P","M4P") else "PASS" if metrics.get("spectrum_records") else "NOT_VERIFIED",
+        "gis_refinement":"N/A" if method not in ("M3","M4","M4P") else "PASS" if metrics.get("rms_splits") or metrics.get("sagitta_splits") else "PARTIAL",
+        "gis_weak_projection":"N/A" if method not in ("M2","M4","M2P","M4P") else "PASS" if metrics.get("weak_projection_scans") else "NOT_VERIFIED",
         "accuracy_evaluation_verified":accuracy["status"],
     }
     core=("build_verified","input_verified","slam_started","bag_playback_completed","initialization_completed",
           "online_trajectory_valid","map_online_trajectory_valid","last_scan_confirmed","finish_request_accepted",
-          "global_optimization_verified","global_trajectory_valid","map_reconstruction_verified",
+          "global_optimization_verified","global_trajectory_valid","map_reconstruction_verified","slam_normal_exit",
           "map_overview_verified","map_top_verified","resource_statistics_available")
     all_artifacts=all(checks[k]=="PASS" for k in core if k!="map_online_trajectory_valid") and (
         checks["map_online_trajectory_valid"] in ("PASS","N/A")) and valid_image(case/"trajectory.png")
-    checks["final_artifact_acceptance"]="PASS" if all_artifacts and (accuracy["status"] in ("PASS","N/A") or
-          info["dataset"]=="m2td" and accuracy["status"]=="NOT_VERIFIED") else "PARTIAL"
+    collected = all_artifacts and (accuracy["status"] in ("PASS","N/A") or
+          info["dataset"]=="m2td" and accuracy["status"]=="NOT_VERIFIED")
+    checks["final_artifact_acceptance"]="PASS" if collected and integrity["full_run_integrity"]=="PASS" else "PARTIAL"
     clean=TEMP/"maps"/case.parent.name/case.name
     checks["temporary_cleanup_completed"]="N/A" if keep_map else "NOT_VERIFIED"
     algorithm="PASS"
-    if metrics.get("input_fault_reasons") or metrics["bag_exit"]!=0 or not metrics["initialized"]:
+    if metrics.get("input_fault_reasons") or metrics["bag_exit"]!=0 or metrics.get("slam_exit")!=0 or metrics.get("lifecycle_error") or not metrics["initialized"]:
         algorithm="FAIL"
     elif (metrics["resets"] or metrics.get("degraded_transitions") or
-          not metrics["raw_last_scan_observed"] or not saved or checks["online_trajectory_valid"]!="PASS"):
+          not metrics["raw_last_scan_observed"] or not saved or checks["online_trajectory_valid"]!="PASS" or
+          integrity["full_run_integrity"]!="PASS"):
         algorithm="PARTIAL"
-    toolchain="PASS" if checks["final_artifact_acceptance"]=="PASS" else "PARTIAL" if metrics["online"]["count"] else "FAIL"
+    toolchain="PASS" if collected else "PARTIAL" if metrics["online"]["count"] else "FAIL"
     acceptance=dict(prior,status=algorithm,algorithm_status=algorithm,toolchain_status=toolchain,checks=checks,
-                    map_visualization="complete" if all(shots.values()) else "unavailable",
+                    runner_status=runtime_status, result_integrity=integrity["full_run_integrity"],
+                    map_visualization=("complete" if integrity["full_run_integrity"]=="PASS" else "partial") if all(shots.values()) else "unavailable",
                     case=case.name,render_error=render_error)
     evidence={k:metrics[k] for k in (
         "bag_exit","last_usable_scan_observed","finish_request_sent","finish_parameter_succeeded",
@@ -156,7 +169,10 @@ def result(case, info, *, keep_map=False, render_error=None):
         "final_pose_file_saved","map_fragments_saved","slam_exit")}
     acceptance["runtime_evidence"]=evidence
     write_json(case/"acceptance.json",acceptance)
-    if all_artifacts and not keep_map:
+    # Only clean partial maps after every marginalized fragment has a local
+    # session pose archive. Otherwise keep for investigation within the budget.
+    archive_complete=sum(s["pcds"] for s in metrics.get("local_session_archives",[]) if s["poses"]==s["pcds"])==metrics["map_fragment_count"]
+    if collected and not keep_map and (integrity["full_run_integrity"]=="PASS" or archive_complete):
         maps=clean/"maps"
         if maps.exists():
             shutil.rmtree(maps)
@@ -184,7 +200,7 @@ def result(case, info, *, keep_map=False, render_error=None):
     write_json(case/"manifest.json",manifest)
     loop=metrics.get("loop_edge_file_records")
     summary = [f"# {case.name}","",
-        f"算法 {algorithm}，工具链 {toolchain}。",
+        f"算法 {algorithm}，工具链 {toolchain}，结果完整性 {integrity[\"full_run_integrity\"]}。",
         f"在线位姿 {metrics['online']['count']}，在线全局修正位姿 {metrics['map_online']['count']}，最终优化位姿 {metrics['global']['count']}。",
         f"最后有效扫描确认 {metrics['last_usable_scan_observed']}，重置 {metrics['resets']} 次，退化状态转换 {metrics.get('degraded_transitions','N/A')} 次。",
         f"GBA {metrics['gba_s']} 秒，回环正候选 {metrics['loop_btc_positive_candidates']}，接受边 {loop if loop is not None else 'N/A'}。",

@@ -171,15 +171,16 @@ def evaluate_case(case, info, metrics):
         if not frames or frames[-1]!="imu_link":
             scores[name]={"status":"NOT_VERIFIED","reason":f"未知的位姿主体 {frames}"}
             continue
-        if name!="global" and metrics["resets"]:
-            scores[name]={"status":"NOT_VERIFIED","reason":"重置后需分段评价"}
+        if metrics["resets"]:
+            scores[name]={"status":"NOT_VERIFIED","reason":"重置后需分段评价；最终优化会话不能代表完整序列"}
             continue
         try:
             scores[name]=evaluate(read_tum(path),ref,np.array(tf))
             scores[name]["pose_frames"]=frames
         except ValueError as exc:
             scores[name]={"status":"NOT_VERIFIED","reason":str(exc)}
-    status="PASS" if len(scores)==3 and all(s["status"]=="PASS" and s.get("rpe_pairs",0)>0 for s in scores.values()) else "PARTIAL"
+    required={"online","global"} if metrics["method"]=="M0" else {"online","map_online","global"}
+    status="PASS" if required.issubset(scores) and all(scores[n]["status"]=="PASS" and scores[n].get("rpe_pairs",0)>0 for n in required) else "PARTIAL"
     return {"status":status,"reference_type":"OptiTrack","reference_body":"base_link",
             "protocol":"Nearest neighbor at original timestamps, gap rejection, separate rigid SE(3) alignment for each trajectory, one-second RPE",
             "T_imu_from_base_link":tf,"trajectories":scores,

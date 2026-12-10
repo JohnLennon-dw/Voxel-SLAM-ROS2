@@ -14,7 +14,7 @@ from scipy.spatial.transform import Rotation
 from data import ROOT, RESULTS, TEMP, write_json
 
 COLORS = {"M0":"#e69f00", "M1":"#56b4e9", "M1G":"#0072b2", "D":"#cc79a7",
-          "M2":"#009e73", "M3":"#d55e00", "M4":"#f0e442"}
+          "M2":"#009e73", "M3":"#d55e00", "M4":"#f0e442", "M2P":"#007c91", "M4P":"#8b5cf6"}
 DARK = "#101921"
 SLATE = "#bad0df"
 
@@ -333,7 +333,11 @@ def render(key, *, selected=None, evaluate=True, update_acceptance=True):
             for case,mode,cloud,path,_ in views:
                 fig,ax = plt.subplots(figsize=(10,8),facecolor=DARK)
                 draw(ax,cloud,path,view,bounds,colors)
-                ax.set_title(f"{key} / {mode}  ·  final optimized map",color=SLATE)
+                stats=json.loads((case/"map_statistics.json").read_text())
+                metrics=json.loads((case/"metrics.json").read_text())
+                partial = metrics.get("resets",0) or stats.get("scan_count",0)<metrics.get("map_fragment_count",0)
+                title="partial optimized component" if partial else "final optimized map"
+                ax.set_title(f"{key} / {mode}  ·  {title}",color=SLATE)
                 fig.savefig(case/f"map_{label}.png",dpi=100,facecolor=DARK)
                 plt.close(fig)
         columns = min(3,len(views))

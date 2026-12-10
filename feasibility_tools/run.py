@@ -35,6 +35,8 @@ MODES = {
     "M2": ("projection", "voxel_gis_ws", "gis_slam", "gis_projection"),
     "M3": ("refinement", "voxel_gis_ws", "gis_slam", "gis_curvature"),
     "M4": ("combined", "voxel_gis_ws", "gis_slam", "gis_combined"),
+    "M2P": ("projection_partial", "voxel_gis_ws", "gis_slam", "gis_projection_partial"),
+    "M4P": ("combined_partial", "voxel_gis_ws", "gis_slam", "gis_combined_partial"),
 }
 GIS_DEFAULTS = {
     "diagnostics": False, "project_weak_directions": False,
@@ -73,8 +75,9 @@ def setup(key, mode, rate, temporary, output, expected_build=None):
     repo = workspace / "src/Voxel-SLAM-ROS2"
     git = ["git", "-C", str(repo)]
     commit = command([*git, "rev-parse", "HEAD"])
-    if commit != EXPECTED[branch_key]:
-        raise RuntimeError(f"Unexpected source commit: {commit}")
+    expected_commit = expected_build["commit"] if expected_build else EXPECTED[branch_key]
+    if commit != expected_commit:
+        raise RuntimeError(f"Unexpected source commit: {commit}, expected {expected_commit}")
     prefix = command(["ros2", "pkg", "prefix", "voxel_slam"])
     if Path(prefix) != install:
         raise RuntimeError(f"ROS 2 underlay selected {prefix}, expected {install}")
@@ -442,6 +445,16 @@ def run(key, mode, rate, *, name=None, expected_build=None):
                     "".join(" ".join(row)+"\n" for row in rows))
     if final:
         (output/"trajectory_global.tum").write_text("".join(" ".join(row)+"\n" for row in final))
+    # Preserve disconnected session poses without treating them as global GBA.
+    local_sessions = []
+    for poses in sorted((temporary/"maps").glob("*/session_local_poses.txt")):
+        rows = [line.split()[:8] for line in poses.read_text().splitlines() if line.strip()]
+        if rows and all(len(row)==8 for row in rows):
+            dest = f"trajectory_session_local_{poses.parent.name}.tum"
+            (output/dest).write_text("".join(" ".join(row)+"\n" for row in rows))
+            local_sessions.append(dict(name=poses.parent.name, file=dest, poses=len(rows),
+                pcds=sum(1 for _ in poses.parent.glob("*.pcd")), start=rows[0][0],end=rows[-1][0],
+                pose_kind="pre-final-GBA; independent session gauge unless connected"))
     perf = telemetry(output, log)
     elapsed = monotonic()-start
     resources = np.array(cpu_rss).reshape(-1,4)
@@ -455,6 +468,7 @@ def run(key, mode, rate, *, name=None, expected_build=None):
         "dataset":key,"method":mode,"input_lidar":len(ends),"input_imu":info["imu_messages"],
         "pose_frames":capture.frames,"online":pose_info(capture.online,ends),
         "map_online":pose_info(capture.corrected,ends),"global":pose_info(final,ends),"global_sessions":len(sessions),"global_session_ranges":sessions,"map_fragment_count":fragment_count,
+        "local_session_archives":local_sessions,
         "initialized":initial is not None or bool(capture.online),
         "degraded_transitions":sum(s=="degraded" for _,s in capture.transitions),
         "init_since_capture_start_s":initial,
@@ -486,8 +500,8 @@ def run(key, mode, rate, *, name=None, expected_build=None):
         status = "PARTIAL" if capture.tail_seen and metrics["initialized"] and not faults and bag_exit==0 and not gba else "FAIL"
     elif not gba or not final or not metrics["online"].get("finite") or not metrics["global"].get("finite"):
         status = "PARTIAL"
-    elif metrics["resets"] or target != len(ends)-1 or (mode in {"M2","M4"} and not perf["weak_projection_scans"]) or (
-            mode in {"M3","M4"} and not (perf["rms_splits"] or perf["sagitta_splits"])):
+    elif metrics["resets"] or target != len(ends)-1 or (mode in {"M2","M4","M2P","M4P"} and not perf["weak_projection_scans"]) or (
+            mode in {"M3","M4","M4P"} and not (perf["rms_splits"] or perf["sagitta_splits"])):
         status = "PARTIAL"
     elif (metrics["online"].get("unmatched_count") or not metrics["online"].get("increasing")
           or not metrics["global"].get("increasing")

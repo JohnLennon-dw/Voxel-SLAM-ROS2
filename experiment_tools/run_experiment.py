@@ -12,13 +12,13 @@ import sys
 import traceback
 
 ROOT = Path(__file__).resolve().parents[1]
-OUT = ROOT/"e2e_test_results"
-TEMP = ROOT/"e2e_test_tmp"
+OUT = Path(os.environ.get("VOXEL_EXPERIMENT_RESULTS",str(ROOT/"e2e_test_results"))).expanduser().resolve()
+TEMP = Path(os.environ.get("VOXEL_EXPERIMENT_TEMP",str(ROOT/"e2e_test_tmp"))).expanduser().resolve()
 SOURCES = {
     "driving":"driving", "m2td":"m2td_dl_gv_01",
     **{key:f"iilabs/{key}" for key in ("slippage","ramp","loop","elevator","nav_a_diff","nav_a_omni")},
 }
-VARIANTS = {"M0":"baseline","M1":"corrected",**{key:"gis_slam" for key in ("M1G","D","M2","M3","M4")}}
+VARIANTS = {"M0":"baseline","M1":"corrected",**{key:"gis_slam" for key in ("M1G","D","M2","M3","M4","M2P","M4P")}}
 
 
 def arguments():
@@ -28,6 +28,7 @@ def arguments():
     parser.add_argument("--duration",default="30",help="Whole seconds or full")
     parser.add_argument("--rate",default=1.,type=float)
     parser.add_argument("--id",help="Experiment ID, e.g. E01")
+    parser.add_argument("--build-provenance",type=Path,default=ROOT/"smoke_test_results/build_provenance.json",help="Explicit verified build record; do not overwrite historical provenance")
     parser.add_argument("--keep-clip",action="store_true",help="Reuse this clip in a subsequent serial case")
     parser.add_argument("--keep-map",action="store_true",help="Retain PCD fragments for diagnosis")
     parser.add_argument("--prepare-only",action="store_true",help="Prepare and audit sensor input")
@@ -124,7 +125,7 @@ def run(args, builds):
 
 def main():
     args = arguments()
-    builds = json.loads((ROOT/"smoke_test_results/build_provenance.json").read_text())
+    builds = json.loads(args.build_provenance.expanduser().resolve().read_text())
     if os.getenv("E2E_ROS_ENV") != "1":
         env_exec(args,builds[VARIANTS[args.method]])
     TEMP.mkdir(exist_ok=True)
