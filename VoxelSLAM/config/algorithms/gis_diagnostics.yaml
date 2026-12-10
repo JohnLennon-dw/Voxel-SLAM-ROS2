@@ -1,0 +1,7 @@
+/**:
+  ros__parameters:
+    GIS:
+      diagnostics: true
+      project_weak_directions: false
+      curvature_refinement: false
+      keep_tracking_in_degeneracy: false

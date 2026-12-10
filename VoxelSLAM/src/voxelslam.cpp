@@ -845,13 +845,21 @@ public:
     double blind_m=-1;
     get_param<double>(n,"General/blind_m",blind_m,-1.0);
     if(!std::isfinite(blind_m) || (blind_m<0 && blind_m!=-1)) throw std::invalid_argument("Invalid blind_m");
-    if(blind_m>=0) feat.blind=blind_m*blind_m; // legacy blind is squared distance
+    if(blind_m>=0) feat.blind=blind_m; // both inputs are metres; squared once below
     get_param<vector<double>>(n, "General/extrinsic_tran", vecT, vector<double>());
     get_param<vector<double>>(n, "General/extrinsic_rota", vecR, vector<double>());
     get_param<int>(n, "General/is_save_map", is_save_map, 0);
 
     get_param<int>(n,"General/reject_tag_mask",feat.reject_tag_mask,0);
     get_param<bool>(n,"Sync/verify_timebase",feat.verify_timebase,true);
+    get_param<int>(n,"Sync/timebase_tolerance_ns",feat.timebase_tolerance_ns,1000);
+    get_param<string>(n,"Sync/pc2_time_field",feat.pc2_time_field,"timestamp");
+    get_param<string>(n,"Sync/pc2_time_format",feat.pc2_time_format,"absolute_ns");
+    if(feat.timebase_tolerance_ns<0 || feat.timebase_tolerance_ns>1000000 ||
+       feat.pc2_time_field.empty() ||
+       (feat.pc2_time_format!="absolute_ns" && feat.pc2_time_format!="absolute_s" &&
+        feat.pc2_time_format!="relative_ns" && feat.pc2_time_format!="relative_s"))
+      throw std::invalid_argument("Invalid Livox time configuration");
     if(feat.reject_tag_mask<0 || feat.reject_tag_mask>255) throw std::invalid_argument("Invalid Livox tag mask");
     get_param<double>(n,"Sync/max_imu_gap_s",max_imu_gap_s,0.02);
     get_param<double>(n,"Sync/max_scan_s",max_scan_s,0.11);
@@ -862,16 +870,27 @@ public:
     get_param<double>(n,"Sync/stream_timeout_s",stream_timeout_s,1.0);
     if(!std::isfinite(stream_timeout_s) || !(stream_timeout_s>0))
       throw std::invalid_argument("Sync.stream_timeout_s must be finite and positive");
-    if(feat.lidar_type<LIVOX || feat.lidar_type>LIVOX_PC2 || vecT.size()!=3 || vecR.size()!=9 || feat.point_filter_num<=0 || !(feat.blind>=0) ||
+    if(feat.lidar_type<LIVOX || feat.lidar_type>LIVOX_LEGACY || vecT.size()!=3 || vecR.size()!=9 || feat.point_filter_num<=0 || !(feat.blind>=0) ||
        !(max_imu_gap_s>0 && max_scan_s>0))
       throw std::invalid_argument("Invalid extrinsic dimensions, sampling or timing");
+    string imu_reliability,lidar_reliability;
+    get_param<string>(n,"Sync/imu_reliability",imu_reliability,"reliable");
+    get_param<string>(n,"Sync/lidar_reliability",lidar_reliability,"reliable");
+    auto input_qos=[](size_t depth,const string &mode) {
+      rclcpp::QoS qos{rclcpp::KeepLast(depth)};
+      if(mode=="best_effort") qos.best_effort();
+      else if(mode=="reliable") qos.reliable();
+      else throw std::invalid_argument("Invalid input reliability");
+      return qos;
+    };
+    const auto lidar_qos=input_qos(10,lidar_reliability);
     sub_imu = n->create_subscription<sensor_msgs::msg::Imu>(
-      imu_topic, rclcpp::QoS(rclcpp::KeepLast(400)),
+      imu_topic,input_qos(400,imu_reliability),
       [](const sensor_msgs::msg::Imu::ConstSharedPtr msg){ imu_handler(msg); });
     if(feat.lidar_type == LIVOX)
 #ifdef VOXELSLAM_WITH_LIVOX
       sub_pcl_livox = n->create_subscription<livox_ros_driver2::msg::CustomMsg>(
-        lid_topic, rclcpp::QoS(rclcpp::KeepLast(10)),
+        lid_topic,lidar_qos,
         [](const livox_ros_driver2::msg::CustomMsg::ConstSharedPtr msg){ pcl_handler(msg); });
 #else
     {
@@ -881,9 +900,17 @@ public:
       exit(1);
     }
 #endif
+    else if(feat.lidar_type==LIVOX_LEGACY) {
+#ifdef VOXELSLAM_WITH_LEGACY_LIVOX
+      sub_pcl_livox_legacy=n->create_subscription<livox_interfaces::msg::CustomMsg>(lid_topic,lidar_qos,
+        [](const livox_interfaces::msg::CustomMsg::ConstSharedPtr msg){pcl_handler(msg);});
+#else
+      throw std::invalid_argument("lidar_type 7 requires -DVOXELSLAM_ENABLE_LEGACY_LIVOX=ON and livox_interfaces");
+#endif
+    }
     else
       sub_pcl = n->create_subscription<sensor_msgs::msg::PointCloud2>(
-        lid_topic, rclcpp::QoS(rclcpp::KeepLast(10)),
+        lid_topic,lidar_qos,
         [](const sensor_msgs::msg::PointCloud2::ConstSharedPtr msg){ pcl_handler(msg); });
     string unit;
     get_param<string>(n,"General/accel_unit",unit,"g");
@@ -2977,6 +3004,9 @@ int main(int argc, char **argv)
   sub_imu.reset(); sub_pcl.reset();
 #ifdef VOXELSLAM_WITH_LIVOX
   sub_pcl_livox.reset();
+#endif
+#ifdef VOXELSLAM_WITH_LEGACY_LIVOX
+  sub_pcl_livox_legacy.reset();
 #endif
   pub_scan.reset(); pub_cmap.reset(); pub_init.reset(); pub_pmap.reset(); pub_final_map.reset();
   pub_odom.reset(); pub_status.reset();

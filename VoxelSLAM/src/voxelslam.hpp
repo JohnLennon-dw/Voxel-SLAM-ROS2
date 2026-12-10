@@ -51,6 +51,9 @@ rclcpp::Subscription<sensor_msgs::msg::PointCloud2>::SharedPtr sub_pcl;
 #ifdef VOXELSLAM_WITH_LIVOX
 rclcpp::Subscription<livox_ros_driver2::msg::CustomMsg>::SharedPtr sub_pcl_livox;
 #endif
+#ifdef VOXELSLAM_WITH_LEGACY_LIVOX
+rclcpp::Subscription<livox_interfaces::msg::CustomMsg>::SharedPtr sub_pcl_livox_legacy;
+#endif
 #include <atomic>
 #include <filesystem>
 #include <std_msgs/msg/string.hpp>

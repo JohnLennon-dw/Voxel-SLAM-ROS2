@@ -1,0 +1,8 @@
+# TEMPLATE ONLY: replace translation, rotation and acceleration unit using measured calibration.
+# Zero rotation intentionally fails the rigid transform check.
+/**:
+  ros__parameters:
+    General:
+      extrinsic_tran: [0.0, 0.0, 0.0]
+      extrinsic_rota: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+      accel_unit: invalid

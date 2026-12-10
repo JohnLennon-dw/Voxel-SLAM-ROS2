@@ -1,0 +1,10 @@
+/**:
+  ros__parameters:
+    General:
+      bagname: mid360_driving
+      lidar_type: 6
+      lid_topic: /livox/lidar
+      imu_topic: /livox/imu
+    Sync:
+      pc2_time_field: timestamp
+      pc2_time_format: absolute_ns
