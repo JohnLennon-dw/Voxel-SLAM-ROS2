@@ -1,0 +1,105 @@
+# MID-360 nominal T_imu_lidar in metres. Sensor-frame points only.
+# Official estimator parameters, independent session name.
+/**:
+  ros__parameters:
+    finish: false
+    General:
+      lid_topic: /livox/lidar
+      imu_topic: /livox/imu
+      save_path: ./voxel_maps/
+      previous_map: ''
+      bagname: gis_projection
+      lidar_type: 6
+      blind: 0.5
+      blind_m: -1.0  # -1 retains legacy squared-distance threshold
+      point_filter_num: 3
+      extrinsic_tran: [-0.011, -0.02329, 0.04412]
+      extrinsic_rota: [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+      is_save_map: 0
+      accel_unit: g
+      static_init: false
+      stationary_confirmed: false
+      reject_tag_mask: 0
+    Odometry:
+      cov_gyr: 0.1
+      cov_acc: 1.0
+      rdw_gyr: 0.0001
+      rdw_acc: 0.0001
+      down_size: 0.1
+      dept_err: 0.02
+      beam_err: 0.05
+      voxel_size: 1.0
+      min_eigen_value: 0.0025
+      degrade_bound: 10
+      point_notime: 0
+    LocalBA:
+      win_size: 10
+      max_layer: 2
+      cov_gyr: 0.01
+      cov_acc: 2.0
+      rdw_gyr: 0.0001
+      rdw_acc: 0.0001
+      plane_eigen_value_thre: [4.0, 4.0, 4.0, 4.0]
+      imu_coef: 0.0002
+      thread_num: 5
+    Loop:
+      jud_default: 0.45
+      icp_eigval: 9.0
+      ratio_drift: 0.01
+      prev_halt: 30
+      curr_halt: 10
+      acsize: 10
+      mgsize: 5
+      isHighFly: 0
+    GBA:
+      thread_num: 5
+      voxel_size: 2.0
+      min_eigen_value: 0.01
+      eigen_value_array: [4.0, 4.0, 4.0, 4.0]
+      total_max_iter: 6
+    Sync:
+      stream_timeout_s: 1.0
+      max_imu_gap_s: 0.02
+      max_scan_s: 0.11
+      max_overlap_s: 0.001
+      verify_timebase: true
+    Model:
+      correct_covariance: true
+      single_deskew: true
+    Static:
+      mean_rate: 0.03
+      rate_std: 0.02
+      gravity_error: 0.3
+      accel_std: 0.2
+      samples: 100
+    Output:
+      use_base_link: false
+      static_tf: false
+      path_map: true
+      path_odom: true
+      path_limit: 5000
+      path_stride: 1
+      path_hz: 1.0
+      global_map: false # legacy chunked global map; use bounded final snapshot instead
+      final_snapshot: true
+      final_map_max_points: 1000000
+      scan: true
+      increment: true
+      debug: false
+    Performance:
+      enabled: true
+      interval_s: 5.0
+    GIS:
+      diagnostics: true
+      project_weak_directions: true
+      keep_tracking_in_degeneracy: false
+      min_rank_for_tracking: 4
+      min_matches: 30
+      rotation_length_m: 1.0
+      relative_eigen_threshold: 0.01
+      absolute_eigen_threshold: 0.000001
+      curvature_refinement: false
+      radius_m: 0.0
+      max_sagitta_m: 0.005
+      max_plane_rms_m: 0.02
+      min_refinement_support: 40

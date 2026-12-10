@@ -1,4 +1,5 @@
 #include "voxelslam.hpp"
+#include "gis_geometry.hpp"
 
 using namespace std;
 
@@ -736,6 +737,10 @@ public:
   vector<deque<ImuPtr>> stationary_intervals;
   vector<double> stationary_ends;
   int matched=0;
+  bool gis_diagnostics=false, gis_project=false, gis_keep_tracking=false;
+  int gis_min_rank=4, gis_min_matches=30;
+  double gis_length_m=1.0, gis_relative=0.01, gis_absolute=1e-6;
+  gis::Spectrum gis_spectrum;
   Eigen::Vector3d normal_eigenvalues=Eigen::Vector3d::Zero();
 
   void latch_failure(const string &reason) {
@@ -806,6 +811,28 @@ public:
     get_param<bool>(n,"Model/single_deskew",odom_ekf.single_deskew,true);
     Initialization::instance().single_deskew=odom_ekf.single_deskew;
     get_param<bool>(n,"Model/correct_covariance",correct_covariance,true);
+    get_param<bool>(n,"GIS/diagnostics",gis_diagnostics,false);
+    get_param<bool>(n,"GIS/project_weak_directions",gis_project,false);
+    get_param<bool>(n,"GIS/keep_tracking_in_degeneracy",gis_keep_tracking,false);
+    get_param<int>(n,"GIS/min_rank_for_tracking",gis_min_rank,4);
+    get_param<int>(n,"GIS/min_matches",gis_min_matches,30);
+    get_param<double>(n,"GIS/rotation_length_m",gis_length_m,1.0);
+    get_param<double>(n,"GIS/relative_eigen_threshold",gis_relative,0.01);
+    get_param<double>(n,"GIS/absolute_eigen_threshold",gis_absolute,1e-6);
+    get_param<bool>(n,"GIS/curvature_refinement",gis::surface.enabled,false);
+    get_param<double>(n,"GIS/radius_m",gis::surface.radius_m,0.0);
+    get_param<double>(n,"GIS/max_sagitta_m",gis::surface.max_sagitta_m,0.005);
+    get_param<double>(n,"GIS/max_plane_rms_m",gis::surface.max_rms_m,0.02);
+    get_param<int>(n,"GIS/min_refinement_support",gis::surface.min_support,40);
+    if(!std::isfinite(gis_length_m) || !(gis_length_m>0) ||
+       !std::isfinite(gis_relative) || gis_relative<0 || gis_relative>=1 ||
+       !std::isfinite(gis_absolute) || gis_absolute<0 ||
+       gis_min_rank<1 || gis_min_rank>6 || gis_min_matches<1 ||
+       !std::isfinite(gis::surface.radius_m) || gis::surface.radius_m<0 ||
+       !std::isfinite(gis::surface.max_sagitta_m) || !(gis::surface.max_sagitta_m>0) ||
+       !std::isfinite(gis::surface.max_rms_m) || !(gis::surface.max_rms_m>0) ||
+       gis::surface.min_support<3 || (gis_keep_tracking && !gis_project))
+      throw std::invalid_argument("Invalid GIS research configuration");
     n->declare_parameter<bool>("finish",false);
     string lid_topic, imu_topic;
     get_param<string>(n, "General/lid_topic", lid_topic, "/livox/lidar");
@@ -1023,6 +1050,10 @@ public:
 
       }
 
+      if(gis_diagnostics || gis_project) {
+        gis_spectrum=gis::analyze(HTH,HTz,match_num,gis_length_m,gis_relative,gis_absolute,gis_project);
+        if(gis_project && !gis_spectrum.valid) { HTH.setZero(); HTz.setZero(); }
+      }
       H_T_H.block<6, 6>(0, 0) = HTH;
       Eigen::Matrix<double, DIM, DIM> K_1 = (H_T_H + cov_inv).inverse();
       G.block<DIM, 6>(0, 0) = K_1.block<DIM, 6>(0, 0) * HTH;
@@ -1058,6 +1089,7 @@ public:
     // printf("eva %d: %lf\n", match_num, evalue[0]);
 
     matched=match_num; normal_eigenvalues=evalue;
+    if(gis_project) return gis_spectrum.valid && gis_spectrum.rank==6 && matched>=gis_min_matches;
     if(evalue[0] < 14)
       return false;
     else
@@ -1765,7 +1797,19 @@ public:
             x_curr.t,matched,normal_eigenvalues[0],normal_eigenvalues[1],normal_eigenvalues[2],int(!geometry_ok));
         }
         if(!valid_state(x_curr) || !normal_eigenvalues.allFinite()) { latch_failure("invalid_lio"); continue; }
-        if(geometry_ok)
+        if(gis_diagnostics || gis_project) {
+          const auto &e=gis_spectrum.eigenvalues;
+          RCLCPP_INFO_THROTTLE(g_node->get_logger(),*g_node->get_clock(),1000,
+            "GIS scan %.6f rank=%d valid=%d matches=%d lambda=[%.6g %.6g %.6g %.6g %.6g %.6g]",
+            x_curr.t,gis_spectrum.rank,int(gis_spectrum.valid),matched,e[0],e[1],e[2],e[3],e[4],e[5]);
+          if(gis_diagnostics && gis_spectrum.valid && gis_spectrum.rank<6) {
+            const auto weak=gis_spectrum.directions.col(0);
+            RCLCPP_DEBUG(g_node->get_logger(),"GIS weakest normalized direction [%.4f %.4f %.4f %.4f %.4f %.4f]",weak[0],weak[1],weak[2],weak[3],weak[4],weak[5]);
+          }
+        }
+        const bool partial_tracking=gis_keep_tracking && gis_spectrum.valid &&
+          gis_spectrum.rank>=gis_min_rank && matched>=gis_min_matches;
+        if(geometry_ok || partial_tracking)
         {
           if(degrade_cnt > 0) degrade_cnt--;
         }

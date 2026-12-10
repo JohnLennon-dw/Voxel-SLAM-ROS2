@@ -2,6 +2,7 @@
 #define VOXEL_MAP2_HPP
 
 #include "tools.hpp"
+#include "gis_geometry.hpp"
 #include "preintegration.hpp"
 #include <thread>
 #include <Eigen/Eigenvalues>
@@ -1219,6 +1220,8 @@ public:
         eig_vector = saes.eigenvectors();
         plane.is_plane = saes.info()==Eigen::Success && plane_judge(eig_value);
 
+        if(plane.is_plane && gis::refine_plane(4.0*quater_length,eig_value[0],pcr_add.N,layer,max_layer,gis::surface))
+          plane.is_plane=false;
         if(plane.is_plane)
         {
           return;
