@@ -147,7 +147,7 @@ public:
     int topsize = bbuf.size();
 
     ofstream posfile(savepath + fname + posename);
-    if(!posfile) { RCLCPP_ERROR(g_node->get_logger(),"Cannot open pose file: %s",(savepath+fname+posename).c_str()); return; }
+    if(!posfile) throw std::runtime_error("Cannot open pose file: "+savepath+fname+posename);
     for(int i=0; i<topsize; i++)
     {
       IMUST &xx = bbuf[i]->x;
@@ -163,7 +163,7 @@ public:
       posfile << endl;
     }
     posfile.close();
-    if(!posfile) RCLCPP_ERROR(g_node->get_logger(),"Failed to write pose file: %s",(savepath+fname+posename).c_str());
+    if(!posfile) throw std::runtime_error("Failed to write pose file: "+savepath+fname+posename);
 
   }
 
@@ -2070,6 +2070,8 @@ public:
     FileReaderWriter::instance().pgo_edges_io(lp_edges, sessionNames, 0, savepath, bagname);
     FileReaderWriter::instance().previous_map_read(std_managers, multimap_scanPoses, multimap_keyframes, config_setting, lp_edges, n, sessionNames, juds, savepath, win_size);
 
+    // Do not overwrite previously loaded maps when archiving this run.
+    const size_t first_live_session = sessionNames.size();
     STDescManager *std_manager = new STDescManager(config_setting);
     sessionNames.push_back(bagname);
     std_managers.push_back(std_manager);
@@ -2439,6 +2441,12 @@ public:
 
     if(is_finish)
     {
+      // Preserve each live session in its own gauge before final graph selection.
+      // These poses correspond to saved marginalized PCD indices, NOT GBA poses.
+      if(is_save_map) {
+        for(size_t i=first_live_session; i<multimap_scanPoses.size(); ++i)
+          FileReaderWriter::instance().save_pose(*multimap_scanPoses[i], sessionNames[i], "/session_local_poses.txt", savepath);
+      }
       if(keyframes->empty())
       {
         std::lock_guard<std::mutex> end_guard(mtx_keyframe);
@@ -2560,8 +2568,6 @@ public:
         multimap_scanPoses[tip]->at(ord)->set_state(results.at(j).cast<gtsam::Pose3>());
       }
     }
-
-    Eigen::Quaterniond qq(multimap_scanPoses[0]->at(0)->x.R);
 
     double t1 = get_time_sec();
     printf("GBA opt: %lfs\n", t1 - t0);
