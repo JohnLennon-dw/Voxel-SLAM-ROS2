@@ -43,3 +43,20 @@ reference trajectory and real GIS data. Record rank, directions, matches,
 resets, CPU/RSS, latency, trajectory and map error. Use identical calibration,
 playback and output settings for all variants. Do not label these research
 features as accuracy improvements before measurement.
+
+## Executed development checks
+
+The three files gis_geometry.hpp (40f8730), frame_math.hpp (29dafcf)
+and tests/test_gis_geometry.cpp (175a833) were copied byte-for-byte
+and checked against their Git blob hashes, then compiled with g++ C++17
+and the locally available Eigen headers. The executable printed
+"GIS and covariance checks passed". No assertions failed.
+
+Independent NumPy/SciPy check: 1,512 ideal cylindrical wall points (radius
+0.5 m, axial span 2 m), unit-weight point-plane Jacobians, L=1 m. Per-point
+information eigenvalues approximately [0, 4.57e-18, 0.1833333, 0.1833333,
+0.5, 0.5], numerical rank 4. Right-perturbation point Jacobian central
+finite difference (step 1e-6) maximum absolute difference 8.31e-11.
+
+These are geometry/helper tests only. Production parser, estimator,
+ROS2 integration, memory/latency and full-data replay remain untested.
