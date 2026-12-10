@@ -1,0 +1,8 @@
+/**:
+  ros__parameters:
+    GIS:
+      diagnostics: true
+      project_weak_directions: true
+      curvature_refinement: true
+      keep_tracking_in_degeneracy: true
+      partial_max_scans: 20

@@ -1,4 +1,5 @@
 #include "voxelslam.hpp"
+#include "gis_tracking.hpp"
 #include "gis_geometry.hpp"
 
 using namespace std;
@@ -148,7 +149,7 @@ public:
     int topsize = bbuf.size();
 
     ofstream posfile(savepath + fname + posename);
-    if(!posfile) { RCLCPP_ERROR(g_node->get_logger(),"Cannot open pose file: %s",(savepath+fname+posename).c_str()); return; }
+    if(!posfile) throw std::runtime_error("Cannot open pose file: "+savepath+fname+posename);
     for(int i=0; i<topsize; i++)
     {
       IMUST &xx = bbuf[i]->x;
@@ -164,7 +165,7 @@ public:
       posfile << endl;
     }
     posfile.close();
-    if(!posfile) RCLCPP_ERROR(g_node->get_logger(),"Failed to write pose file: %s",(savepath+fname+posename).c_str());
+    if(!posfile) throw std::runtime_error("Failed to write pose file: "+savepath+fname+posename);
 
   }
 
@@ -738,7 +739,7 @@ public:
   vector<double> stationary_ends;
   int matched=0;
   bool gis_diagnostics=false, gis_project=false, gis_keep_tracking=false;
-  int gis_min_rank=4, gis_min_matches=30;
+  int gis_min_rank=4, gis_min_matches=30, gis_partial_max_scans=20;
   double gis_length_m=1.0, gis_relative=0.01, gis_absolute=1e-6;
   gis::Spectrum gis_spectrum;
   int gis_projected_iterations=0, gis_invalid_iterations=0;
@@ -817,6 +818,7 @@ public:
     get_param<bool>(n,"GIS/keep_tracking_in_degeneracy",gis_keep_tracking,false);
     get_param<int>(n,"GIS/min_rank_for_tracking",gis_min_rank,4);
     get_param<int>(n,"GIS/min_matches",gis_min_matches,30);
+    get_param<int>(n,"GIS/partial_max_scans",gis_partial_max_scans,20);
     get_param<double>(n,"GIS/rotation_length_m",gis_length_m,1.0);
     get_param<double>(n,"GIS/relative_eigen_threshold",gis_relative,0.01);
     get_param<double>(n,"GIS/absolute_eigen_threshold",gis_absolute,1e-6);
@@ -829,6 +831,7 @@ public:
        !std::isfinite(gis_relative) || gis_relative<0 || gis_relative>=1 ||
        !std::isfinite(gis_absolute) || gis_absolute<0 ||
        gis_min_rank<1 || gis_min_rank>6 || gis_min_matches<1 ||
+       gis_partial_max_scans<0 || gis_partial_max_scans>1000000 ||
        !std::isfinite(gis::surface.radius_m) || gis::surface.radius_m<0 ||
        !std::isfinite(gis::surface.max_sagitta_m) || !(gis::surface.max_sagitta_m>0) ||
        !std::isfinite(gis::surface.max_rms_m) || !(gis::surface.max_rms_m>0) ||
@@ -1702,6 +1705,7 @@ public:
     vector<deque<sensor_msgs::msg::Imu::SharedPtr>> vec_imus;
     bool release_flag = false;
     int degrade_cnt = 0;
+    gis::TrackingBudget tracking_budget;
     LidarFactor voxhess(win_size);
     const int mgsize = 1;
     Eigen::MatrixXd hess;
@@ -1839,16 +1843,26 @@ public:
             gis_projected_iterations,gis_invalid_iterations,e[0],e[1],e[2],e[3],e[4],e[5],
             weak[0],weak[1],weak[2],weak[3],weak[4],weak[5]);
         }
-        const bool partial_tracking=gis_keep_tracking && gis_spectrum.valid &&
-          gis_spectrum.rank>=gis_min_rank && matched>=gis_min_matches;
-        if(geometry_ok || partial_tracking)
+        // Rank loss is not itself a failed state estimate. The opt-in grace
+        // policy is bounded and requires a valid spectrum and enough matches.
+        // Invalid iterations are not eligible for grace. Strict mode is unchanged.
+        const bool eligible=gis_keep_tracking && gis_project && gis_spectrum.valid &&
+          gis_invalid_iterations==0 && gis_spectrum.rank>=gis_min_rank && matched>=gis_min_matches;
+        const bool full_quality=geometry_ok && (!gis_keep_tracking || gis_invalid_iterations==0);
+        const bool partial_tracking=gis_keep_tracking &&
+          tracking_budget.allow_partial(full_quality,eligible,gis_partial_max_scans);
+        if(full_quality || partial_tracking)
         {
           if(degrade_cnt > 0) degrade_cnt--;
         }
         else
           degrade_cnt++;
 
-        report_status(geometry_ok ? "tracking" : "degraded");
+        if(gis_diagnostics || gis_project)
+          printf("GIS_TRACK %.9f full=%d partial=%d since_full=%d degrade_cnt=%d reset_bound=%d invalid=%d\n",
+                 x_curr.t,int(full_quality),int(partial_tracking),tracking_budget.since_full,
+                 degrade_cnt,degrade_bound,gis_invalid_iterations);
+        report_status(full_quality ? "tracking" : "degraded");
         pwld.clear();
         pvec_update(pptr, x_curr, pwld);
         ResultOutput::instance().pub_localtraj(pwld,x_curr);
@@ -1876,6 +1890,7 @@ public:
 
         if(degrade_cnt > degrade_bound)
         {
+          tracking_budget.reset();
           degrade_cnt = 0;
           system_reset(imus);
 
@@ -2123,6 +2138,8 @@ public:
     FileReaderWriter::instance().pgo_edges_io(lp_edges, sessionNames, 0, savepath, bagname);
     FileReaderWriter::instance().previous_map_read(std_managers, multimap_scanPoses, multimap_keyframes, config_setting, lp_edges, n, sessionNames, juds, savepath, win_size);
 
+    // Do not overwrite previously loaded maps when archiving this run.
+    const size_t first_live_session = sessionNames.size();
     STDescManager *std_manager = new STDescManager(config_setting);
     sessionNames.push_back(bagname);
     std_managers.push_back(std_manager);
@@ -2492,6 +2509,12 @@ public:
 
     if(is_finish)
     {
+      // Preserve each live session in its own gauge before final graph selection.
+      // These poses correspond to saved marginalized PCD indices, NOT GBA poses.
+      if(is_save_map) {
+        for(size_t i=first_live_session; i<multimap_scanPoses.size(); ++i)
+          FileReaderWriter::instance().save_pose(*multimap_scanPoses[i], sessionNames[i], "/session_local_poses.txt", savepath);
+      }
       if(keyframes->empty())
       {
         std::lock_guard<std::mutex> end_guard(mtx_keyframe);
@@ -2613,8 +2636,6 @@ public:
         multimap_scanPoses[tip]->at(ord)->set_state(results.at(j).cast<gtsam::Pose3>());
       }
     }
-
-    Eigen::Quaterniond qq(multimap_scanPoses[0]->at(0)->x.R);
 
     double t1 = get_time_sec();
     printf("GBA opt: %lfs\n", t1 - t0);
