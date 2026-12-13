@@ -609,6 +609,7 @@ public:
               // motion_blur returns points in the end IMU frame. The noise
               // model uses the compensated ray in the end LiDAR frame.
               Eigen::Vector3d ray=extrin_para.R.transpose()*(pv.pnt-extrin_para.p);
+              if(sensor_gate::enabled) pv.sensor.value=(pv.pnt-extrin_para.p).cast<float>();
               calcBodyVar(ray,dept_err,beam_err,pv.var);
               pv.var=extrin_para.R*pv.var*extrin_para.R.transpose();
             } else calcBodyVar(pv.pnt,dept_err,beam_err,pv.var);
@@ -943,6 +944,21 @@ public:
     get_param<double>(n, "Odometry/down_size", down_size, 0.1);
     get_param<double>(n, "Odometry/dept_err", dept_err, 0.02);
     get_param<double>(n, "Odometry/beam_err", beam_err, 0.05);
+    get_param<bool>(n,"GIS/sensor_noise_gate",sensor_gate::enabled,false);
+    if(sensor_gate::enabled) {
+      if(gis::surface.radius_m!=0 || !correct_covariance)
+        throw std::invalid_argument("noise proxy requires corrected, RMS-only geometry");
+      sensor_gate::radial2=dept_err*dept_err;
+      sensor_gate::angular2=std::pow(std::sin(DEG2RAD(beam_err)),2);
+      string file;
+      get_param<string>(n,"GIS/sensor_gate_log",file,"");
+      if(!file.empty()) {
+        sensor_gate::log.open(file);
+        if(!sensor_gate::log) throw std::runtime_error("sensor gate log");
+        sensor_gate::log<<"time,candidates,missing,vetoed"<<std::endl;
+        sensor_gate::log.precision(18);
+      }
+    }
     get_param<double>(n, "Odometry/voxel_size", voxel_size, 1);
     get_param<double>(n, "Odometry/min_eigen_value", min_eigen_value, 0.0025);
     get_param<int>(n, "Odometry/degrade_bound", degrade_bound, 10);
@@ -1337,8 +1353,10 @@ public:
     {
       IMUST xx = bl->x;
       PVec pvec_tem = *(bl->pvec);
-      for(pointVar &pv: pvec_tem)
+      for(pointVar &pv: pvec_tem) {
+        if(sensor_gate::enabled) pv.sensor.rotate(xx.R);
         pv.pnt = xx.R * pv.pnt + xx.p;
+      }
       cut_voxel(surf_map, pvec_tem, win_size, 0);
     }
 
@@ -1666,7 +1684,7 @@ public:
     auto recut_func = [](int win_count, vector<OctoTree*> &oct, vector<IMUST> &xxs, vector<SlideWindow*> &sw)
     {
       for(OctoTree *oc: oct)
-        oc->recut(win_count, xxs, sw);
+        oc->recut(win_count, xxs, sw,true);
     };
 
     for(int i=1; i<thd_num; i++)
@@ -2006,6 +2024,8 @@ public:
         win_base += mgsize; win_count -= mgsize;
       }
 
+      if(sensor_gate::log.is_open())
+        sensor_gate::log<<x_curr.t<<","<<sensor_gate::candidates<<","<<sensor_gate::missing<<","<<sensor_gate::kept<<std::endl;
       if(gis::surface.enabled)
         printf("VOXEL_DATA %.9f %zu %lu %lu %lu %lu\n",x_curr.t,surf_map.size(),
           gis::rms_splits.load(std::memory_order_relaxed),gis::sagitta_splits.load(std::memory_order_relaxed),

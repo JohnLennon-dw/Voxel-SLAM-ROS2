@@ -3,6 +3,7 @@
 
 #include "tools.hpp"
 #include "gis_geometry.hpp"
+#include "sensor_refinement.hpp"
 #include "preintegration.hpp"
 #include <thread>
 #include <Eigen/Eigenvalues>
@@ -18,6 +19,7 @@ struct pointVar
   EIGEN_MAKE_ALIGNED_OPERATOR_NEW
   Eigen::Vector3d pnt;
   Eigen::Matrix3d var;
+  sensor_gate::Ray sensor; // follows pnt frame, rotates without translation
 };
 
 using PVec = vector<pointVar>;
@@ -1202,7 +1204,21 @@ public:
     plane.radius = eig_value[2];
   }
 
-  void recut(int win_count, vector<IMUST> &x_buf, vector<SlideWindow*> &sws)
+  sensor_gate::Sum independent_noise(int win_count,const vector<IMUST> &states) const {
+    sensor_gate::Sum sum;
+    if(int(point_fix.size())!=pcr_fix.N || !sw)return sum;
+    const Eigen::Vector3d normal=eig_vector.col(0);
+    for(const auto &pv:point_fix) sum.add(pv.sensor,normal);
+    for(int i=0;i<win_count;++i) {
+      const auto &frame=sw->points[mp[i]];
+      if(int(frame.size())!=sw->pcrs_local[mp[i]].N) return {};
+      const Eigen::Vector3d local=states[i].R.transpose()*normal;
+      for(const auto &pv:frame) sum.add(pv.sensor,local);
+    }
+    return sum;
+  }
+
+  void recut(int win_count, vector<IMUST> &x_buf, vector<SlideWindow*> &sws,bool online=false)
   {
     if(octo_state == 0)
     {
@@ -1223,6 +1239,8 @@ public:
         if(plane.is_plane && gis::surface.enabled) {
           const double side=4.0*quater_length;
           const bool split=gis::refine_plane(side,eig_value[0],pcr_add.N,layer,max_layer,gis::surface);
+          if(split && online && sensor_gate::enabled &&
+             !independent_noise(win_count,x_buf).split(pcr_add.N,eig_value[0],gis::surface.max_rms_m)) return;
           if(split) {
             const double rms=std::sqrt(std::max(0.0,eig_value[0]));
             const bool by_sagitta=gis::surface.radius_m>0 &&
@@ -1262,7 +1280,7 @@ public:
 
     for(int i=0; i<8; i++)
       if(leaves[i] != nullptr)
-        leaves[i]->recut(win_count, x_buf, sws);
+        leaves[i]->recut(win_count, x_buf, sws,online);
 
   }
 
@@ -1335,6 +1353,7 @@ public:
           for(pointVar pv: sw->points[mp[i]])
           {
             pv.pnt = x_buf[i].R * pv.pnt + x_buf[i].p;
+            if(sensor_gate::enabled) pv.sensor.rotate(x_buf[i].R);
             point_fix.push_back(pv);
           }
         }

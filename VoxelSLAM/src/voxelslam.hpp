@@ -270,6 +270,7 @@ void var_init(IMUST &ext, pcl::PointCloud<PointType> &pl_cur, PVecPtr pptr, doub
     pointVar &pv = pptr->at(i);
     pv.pnt << ap.x, ap.y, ap.z;
     calcBodyVar(pv.pnt, dept_err, beam_err, pv.var);
+    if(sensor_gate::enabled) pv.sensor.value=(ext.R*pv.pnt).cast<float>();
     pv.pnt = ext.R * pv.pnt + ext.p;
     pv.var = ext.R * pv.var * ext.R.transpose();
   }
