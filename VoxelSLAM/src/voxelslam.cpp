@@ -828,6 +828,17 @@ public:
     get_param<double>(n,"GIS/radius_m",gis::surface.radius_m,0.0);
     get_param<double>(n,"GIS/max_sagitta_m",gis::surface.max_sagitta_m,0.005);
     get_param<double>(n,"GIS/max_plane_rms_m",gis::surface.max_rms_m,0.02);
+    get_param<bool>(n,"GIS/child_support",gis::child_gate,false);
+    get_param<double>(n,"GIS/child_rho",gis::child_rho,.9);
+    string support_path;
+    get_param<string>(n,"GIS/child_log",support_path,"");
+    if(!(gis::child_rho>0 && gis::child_rho<=1)) throw std::invalid_argument("invalid child ratio");
+    if(!support_path.empty()) {
+      gis::child_log.open(support_path);
+      if(!gis::child_log) throw std::runtime_error("support log open failed");
+      gis::child_log<<"time,considered,missing,vetoed,children,below6"<<std::endl;
+      gis::child_log.precision(18);
+    }
     get_param<int>(n,"GIS/min_refinement_support",gis::surface.min_support,40);
     if(!std::isfinite(gis_length_m) || !(gis_length_m>0) ||
        !std::isfinite(gis_relative) || gis_relative<0 || gis_relative>=1 ||
@@ -1666,7 +1677,7 @@ public:
     auto recut_func = [](int win_count, vector<OctoTree*> &oct, vector<IMUST> &xxs, vector<SlideWindow*> &sw)
     {
       for(OctoTree *oc: oct)
-        oc->recut(win_count, xxs, sw);
+        oc->recut(win_count, xxs, sw, true);
     };
 
     for(int i=1; i<thd_num; i++)
@@ -2006,6 +2017,9 @@ public:
         win_base += mgsize; win_count -= mgsize;
       }
 
+      if(gis::child_log.is_open())
+        gis::child_log<<x_curr.t<<","<<gis::considered<<","<<gis::unavailable<<","<<gis::vetoed
+                      <<","<<gis::children<<","<<gis::sparse<<std::endl;
       if(gis::surface.enabled)
         printf("VOXEL_DATA %.9f %zu %lu %lu %lu %lu\n",x_curr.t,surf_map.size(),
           gis::rms_splits.load(std::memory_order_relaxed),gis::sagitta_splits.load(std::memory_order_relaxed),

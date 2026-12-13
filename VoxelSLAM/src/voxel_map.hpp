@@ -3,6 +3,7 @@
 
 #include "tools.hpp"
 #include "gis_geometry.hpp"
+#include "child_support.hpp"
 #include "preintegration.hpp"
 #include <thread>
 #include <Eigen/Eigenvalues>
@@ -1132,7 +1133,7 @@ public:
       int xyz[3] = {0, 0, 0};
       for(int k=0; k<3; k++)
         if(pv.pnt[k] > voxel_center[k]) xyz[k] = 1;
-      int leafnum = 4*xyz[0] + 2*xyz[1] + xyz[2];
+      int leafnum = gis::octant(pv.pnt,voxel_center);
       if(leaves[leafnum] == nullptr)
       {
         leaves[leafnum] = new OctoTree(layer+1, wdsize);
@@ -1155,7 +1156,7 @@ public:
       int xyz[3] = {0, 0, 0};
       for(int k=0; k<3; k++)
         if(pw[k] > voxel_center[k]) xyz[k] = 1;
-      int leafnum = 4*xyz[0] + 2*xyz[1] + xyz[2];
+      int leafnum = gis::octant(pw,voxel_center);
       if(leaves[leafnum] == nullptr)
       {
         leaves[leafnum] = new OctoTree(layer+1, wdsize);
@@ -1202,7 +1203,20 @@ public:
     plane.radius = eig_value[2];
   }
 
-  void recut(int win_count, vector<IMUST> &x_buf, vector<SlideWindow*> &sws)
+  gis::Support predict_children(int win_count,const vector<IMUST>& states) const {
+    gis::Support out;
+    // Fixed moments can outlive the actual samples. Never reconstruct lost coordinates.
+    if(int(point_fix.size())!=pcr_fix.N || !sw) return out;
+    for(auto &p:point_fix) out.add(p.pnt,voxel_center);
+    for(int i=0;i<win_count;++i) {
+      const auto &frame=sw->points[mp[i]];
+      if(int(frame.size())!=sw->pcrs_local[mp[i]].N) return {};
+      for(auto &p:frame) out.add(states[i].R*p.pnt+states[i].p,voxel_center);
+    }
+    return out;
+  }
+
+  void recut(int win_count, vector<IMUST> &x_buf, vector<SlideWindow*> &sws, bool online=false)
   {
     if(octo_state == 0)
     {
@@ -1223,6 +1237,9 @@ public:
         if(plane.is_plane && gis::surface.enabled) {
           const double side=4.0*quater_length;
           const bool split=gis::refine_plane(side,eig_value[0],pcr_add.N,layer,max_layer,gis::surface);
+          if(split && online && (gis::child_gate || gis::child_log.is_open()) &&
+             !predict_children(win_count,x_buf).allow(pcr_add.N,int(min_point[layer+1]),
+                 gis::child_rho,gis::child_gate,gis::child_log.is_open())) return;
           if(split) {
             const double rms=std::sqrt(std::max(0.0,eig_value[0]));
             const bool by_sagitta=gis::surface.radius_m>0 &&
@@ -1262,7 +1279,7 @@ public:
 
     for(int i=0; i<8; i++)
       if(leaves[i] != nullptr)
-        leaves[i]->recut(win_count, x_buf, sws);
+        leaves[i]->recut(win_count, x_buf, sws, online);
 
   }
 
