@@ -1,4 +1,5 @@
 #pragma once
+#include "profile3.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -19,6 +20,7 @@ struct Timings {
   void add(Stage stage,double value) {
     if(!enabled) return;
     std::lock_guard<std::mutex> lock(mutex);
+    profile3::stage(int(stage),value);
     auto &q=data[stage];
     if(q.size()==256) q.pop_front();
     q.push_back(value);

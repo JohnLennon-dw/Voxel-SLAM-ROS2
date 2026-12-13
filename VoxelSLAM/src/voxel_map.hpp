@@ -4,6 +4,7 @@
 #include "tools.hpp"
 #include "gis_geometry.hpp"
 #include "sensor_refinement.hpp"
+#include "profile3.hpp"
 #include "preintegration.hpp"
 #include <thread>
 #include <Eigen/Eigenvalues>
@@ -1220,6 +1221,7 @@ public:
 
   void recut(int win_count, vector<IMUST> &x_buf, vector<SlideWindow*> &sws,bool online=false)
   {
+    bool extra_audit=false;
     if(octo_state == 0)
     {
       if(layer >= 0)
@@ -1237,11 +1239,13 @@ public:
         plane.is_plane = saes.info()==Eigen::Success && plane_judge(eig_value);
 
         if(plane.is_plane && gis::surface.enabled) {
+          profile3::Gate clock(online);
           const double side=4.0*quater_length;
           const bool split=gis::refine_plane(side,eig_value[0],pcr_add.N,layer,max_layer,gis::surface);
           if(split && online && sensor_gate::enabled &&
              !independent_noise(win_count,x_buf).split(pcr_add.N,eig_value[0],gis::surface.max_rms_m)) return;
           if(split) {
+            extra_audit=online && profile3::enabled;
             const double rms=std::sqrt(std::max(0.0,eig_value[0]));
             const bool by_sagitta=gis::surface.radius_m>0 &&
                 gis::sagitta(gis::surface.radius_m,std::sqrt(3.0)*side)>gis::surface.max_sagitta_m;
@@ -1262,6 +1266,8 @@ public:
           return;
       }
 
+      profile3::Clock::time_point begin_extra;
+      if(extra_audit)begin_extra=profile3::Clock::now();
       if(pcr_fix.N != 0)
       {
         fix_divide(sws);
@@ -1272,6 +1278,10 @@ public:
       for(int i=0; i<win_count; i++)
         subdivide(i, x_buf[i], sws);
 
+      if(extra_audit) {
+        profile3::local.divide_us+=profile3::us(begin_extra);
+        profile3::children(*this);
+      }
       sw->clear();
       sws.push_back(sw);
       sw = nullptr;

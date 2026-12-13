@@ -945,6 +945,12 @@ public:
     get_param<double>(n, "Odometry/dept_err", dept_err, 0.02);
     get_param<double>(n, "Odometry/beam_err", beam_err, 0.05);
     get_param<bool>(n,"GIS/sensor_noise_gate",sensor_gate::enabled,false);
+    if(std::getenv("SLAM_STAGE3_AUDIT")) {
+      string prefix;
+      get_param<string>(n,"GIS/sensor_gate_log",prefix,"");
+      if(prefix.empty())throw std::invalid_argument("profile path");
+      profile3::open(prefix);
+    }
     if(sensor_gate::enabled) {
       if(gis::surface.radius_m!=0 || !correct_covariance)
         throw std::invalid_argument("noise proxy requires corrected, RMS-only geometry");
@@ -1052,6 +1058,7 @@ public:
 
     Eigen::Matrix3d nnt;
     Eigen::Matrix<double, DIM, DIM> cov_inv = x_curr.cov.inverse();
+    profile3::match_us=0;
     gis_projected_iterations=0;
     gis_invalid_iterations=0;
     for(int iterCount=0; iterCount<num_max_iter; iterCount++)
@@ -1062,6 +1069,8 @@ public:
       Eigen::Matrix3d tsl_var = x_curr.cov.block<3, 3>(3, 3);
       match_num = 0;
       nnt.setZero();
+      profile3::residual_ss=0;
+      const auto match_begin=profile3::Clock::now();
 
       for(int i=0; i<psize; i++)
       {
@@ -1090,6 +1099,7 @@ public:
           Plane &pp = *pla;
           double R_inv = 1.0 / (0.0005 + sigma_d);
           double resi = pp.normal.dot(wld - pp.center);
+          if(profile3::enabled)profile3::residual_ss+=resi*resi;
 
           Eigen::Matrix<double, 6, 1> jac;
           jac.head(3) = phat * x_curr.R.transpose() * pp.normal;
@@ -1102,6 +1112,8 @@ public:
 
       }
 
+      profile3::match_us+=profile3::us(match_begin);
+      profile3::iterations=iterCount+1;
       if(gis_diagnostics || gis_project) {
         gis_spectrum=gis::analyze(HTH,HTz,match_num,gis_length_m,gis_relative,gis_absolute,gis_project);
         if(gis_project && gis_spectrum.valid && gis_spectrum.rank<6) ++gis_projected_iterations;
@@ -1685,6 +1697,7 @@ public:
     {
       for(OctoTree *oc: oct)
         oc->recut(win_count, xxs, sw,true);
+      profile3::finish_worker();
     };
 
     for(int i=1; i<thd_num; i++)
@@ -1915,11 +1928,13 @@ public:
 
         multi_recut(surf_map_slide, win_count, x_buf, voxhess, sws);
         t3 = get_time_sec();
+        profile3::record(surf_map_slide,surf_map.size(),x_curr.t,matched,1e6*(t3-t2));
 
         if(degrade_cnt > degrade_bound)
         {
           tracking_budget.reset();
           degrade_cnt = 0;
+          profile3::previous.clear();
           system_reset(imus);
 
           last_pos = x_curr.p; jour = 0;
