@@ -220,6 +220,7 @@ bool sync_packages(pcl::PointCloud<PointType>::Ptr &pl_ptr, deque<ImuPtr> &imus,
   auto at=[](const ImuPtr &m){return toSec(m->header.stamp);};
   if(previous_end<0 && at(imu_buf.front())>begin) {
     if(at(imu_buf.front())-begin>1.0) return fail("clock_mismatch");
+    if(jump::trace.active) ++jump::trace.scan;
     pcl_buf.pop_front();
     guard.unlock(); report_status("waiting_for_left_boundary"); return false;
   }

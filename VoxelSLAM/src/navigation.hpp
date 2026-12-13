@@ -98,6 +98,8 @@ struct Navigation {
     const auto local=message(ob);
     const auto global=message(transform("map",child,mi*imu_body,stamp));
     pub_odom->publish(local); corrected->publish(global);
+    if(jump::trace.active) jump::trace.emit("publish",stamp.sec,stamp.nanosec,
+        map_odom.matrix(),review::local_pose(map_odom,mi,imu_body).matrix(),(mi*imu_body).matrix());
     auto publish_pose=[](const rclcpp::Publisher<PoseMsg>::SharedPtr &pub,const Odom &m){
       if(!pub || pub->get_subscription_count()==0) return;
       PoseMsg out; out.header=m.header; out.pose=m.pose.pose; pub->publish(out);

@@ -2,6 +2,7 @@
 #define VOXEL_MAP2_HPP
 
 #include "tools.hpp"
+#include "research_trace.hpp"
 #include "gis_geometry.hpp"
 #include "preintegration.hpp"
 #include <thread>
@@ -655,6 +656,8 @@ public:
       resitime += tl2 - tl1;
 
       q = (residual1-residual2);
+      if(jump::trace.active) jump::trace.emit("ba_step",i,residual1,residual2,q1,u,
+          int(std::isfinite(q) && std::isfinite(q1) && q>0 && q1>0 && std::isfinite(q/q1)));
       // printf("iter%d: (%lf %lf) u: %lf v: %.1lf q: %.2lf %lf %lf\n", i, residual1, residual2, u, v, q/q1, q1, q);
 
       if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0 && std::isfinite(q/q1))
@@ -876,6 +879,8 @@ public:
       double q1 = 0.5 * dxi.dot(u*D*dxi-JacT);
       residual2 = only_residual(x_stats_temp, voxhess, imus_factor);
       q = (residual1-residual2);
+      if(jump::trace.active) jump::trace.emit("ba_step",i,residual1,residual2,q1,u,
+          int(std::isfinite(q) && std::isfinite(q1) && q>0 && q1>0 && std::isfinite(q/q1)));
       // printf("iter%d: (%lf %lf) u: %lf v: %.1lf q: %.2lf %lf %lf\n", i, residual1, residual2, u, v, q/q1, q1, q);
 
       if(std::isfinite(q) && std::isfinite(q1) && q > 0 && q1 > 0 && std::isfinite(q/q1))

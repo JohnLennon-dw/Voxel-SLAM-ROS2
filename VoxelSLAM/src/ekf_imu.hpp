@@ -2,6 +2,7 @@
 #define EKF_IMU_HPP
 
 #include "tools.hpp"
+#include "research_trace.hpp"
 #include <deque>
 #include <stdexcept>
 #include <sensor_msgs/msg/imu.hpp>
@@ -82,6 +83,11 @@ public:
 
   void motion_blur(IMUST &xc, pcl::PointCloud<PointType> &pcl_in, deque<sensor_msgs::msg::Imu::SharedPtr> &imus)
   {
+    if(jump::trace.active) {
+      jump::trace.state("imu0",xc);
+      for(auto &im:imus) jump::trace.emit("raw",toSec(im->header.stamp));
+      jump::trace.emit("bracket",toSec(last_imu->header.stamp),toSec(right_imu->header.stamp));
+    }
     auto segment=clipped_interval(imus,last_pcl_end_time,pcl_end_time);
     // Keep the physical sample, not the interpolated endpoint, for next time.
     last_imu=imus.back();
@@ -136,6 +142,7 @@ public:
       cov_w.block<3,3>(9,9).diagonal()   = cov_bias_gyr * dt * dt;
       cov_w.block<3,3>(12,12).diagonal() = cov_bias_acc * dt * dt;
 
+      if(jump::trace.active) jump::trace.emit("imu",cur_time,dt,angvel_avr,acc_avr,F_x,cov_w);
       xc.cov = F_x * xc.cov * F_x.transpose() + cov_w;
       // R_imu = R_imu * Exp_f;
       // acc_imu = R_imu * acc_avr + xc.g;
@@ -154,6 +161,7 @@ public:
     xc.R = R_imu;
     xc.p = pos_imu;
     xc.t = pcl_end_time;
+    if(jump::trace.active) jump::trace.state("imu1",xc);
     last_pcl_end_time = pcl_end_time;
 
     if(point_notime || pcl_in.empty())

@@ -811,6 +811,14 @@ public:
     scanPoses = new vector<ScanPose*>();
     keyframes = new vector<Keyframe*>();
 
+    auto &tr=jump::trace;
+    get_param<bool>(n,"Trace/enabled",tr.active,false);
+    get_param<bool>(n,"Trace/common_gate",tr.common,false);
+    get_param<int>(n,"Trace/first",tr.first,160);
+    get_param<int>(n,"Trace/last",tr.last,299);
+    get_param<string>(n,"Trace/path",tr.path,"");
+    get_param<string>(n,"Trace/dataset",tr.dataset,"");
+    tr.start();
     get_param<bool>(n,"Model/single_deskew",odom_ekf.single_deskew,true);
     Initialization::instance().single_deskew=odom_ekf.single_deskew;
     get_param<bool>(n,"Model/correct_covariance",correct_covariance,true);
@@ -1022,6 +1030,7 @@ public:
   bool lio_state_estimation(PVecPtr pptr)
   {
     IMUST x_prop = x_curr;
+    auto &tr=jump::trace; if(tr.active) tr.state("prop",x_prop);
 
     const int num_max_iter = 4;
     bool EKF_stop_flg = 0, flg_EKF_converged = 0;
@@ -1081,11 +1090,16 @@ public:
           HTH += R_inv * jac * jac.transpose();
           HTz -= R_inv * jac * resi;
           nnt += pp.normal * pp.normal.transpose();
+          if(tr.active) tr.match(i,octos[i]->voxel_center,4*octos[i]->quater_length,pv.pnt,pp.normal,pp.center,resi,R_inv);
           match_num++;
         }
 
       }
 
+      if(tr.active) {
+        tr.it=iterCount;tr.summarize();tr.state("before",x_curr);
+        tr.emit("raw_lidar",match_num,HTH,HTz,nnt,gis_length_m,gis_relative,gis_absolute,int(gis_project));
+      }
       if(gis_diagnostics || gis_project) {
         gis_spectrum=gis::analyze(HTH,HTz,match_num,gis_length_m,gis_relative,gis_absolute,gis_project);
         if(gis_project && gis_spectrum.valid && gis_spectrum.rank<6) ++gis_projected_iterations;
@@ -1094,12 +1108,15 @@ public:
           HTH.setZero(); HTz.setZero();
         }
       }
+      if(tr.active && (gis_diagnostics||gis_project))
+        tr.emit("spectrum",int(gis_spectrum.valid),gis_spectrum.rank,gis_spectrum.eigenvalues,gis_spectrum.directions);
       H_T_H.block<6, 6>(0, 0) = HTH;
       Eigen::Matrix<double, DIM, DIM> K_1 = (H_T_H + cov_inv).inverse();
       G.block<DIM, 6>(0, 0) = K_1.block<DIM, 6>(0, 0) * HTH;
       Eigen::Matrix<double, DIM, 1> vec = x_prop - x_curr;
       Eigen::Matrix<double, DIM, 1> solution = K_1.block<DIM, 6>(0, 0) * HTz + vec - G.block<DIM, 6>(0, 0) * vec.block<6, 1>(0, 0);
 
+      if(tr.active) tr.emit("solve",HTH,HTz,cov_inv,K_1,vec,solution);
       x_curr += solution;
       Eigen::Vector3d rot_add = solution.block<3, 1>(0, 0);
       Eigen::Vector3d tra_add = solution.block<3, 1>(3, 0);
@@ -1121,6 +1138,7 @@ public:
         EKF_stop_flg = true;
       }
 
+      if(tr.active) tr.state("after",x_curr);
       if(EKF_stop_flg) break;
     }
 
@@ -1129,6 +1147,8 @@ public:
     // printf("eva %d: %lf\n", match_num, evalue[0]);
 
     matched=match_num; normal_eigenvalues=evalue;
+    if(tr.active) {tr.it=-1;tr.emit("normal",evalue);}
+    if(tr.common) return evalue[0]>=14;
     if(gis_project) {
       // Diagnostic control: preserve the original normal gate but reject
       // invalid or empty projected measurements. Do not claim observability.
@@ -1555,6 +1575,7 @@ public:
     for(int i=0; i<win_size; i++)
       mp[i] = i;
     win_base = 0; win_count = 0; navigation.reset();
+    if(jump::trace.active){jump::trace.state("reset",x_curr);++jump::trace.session;}
     report_status("reset",true);
     if(static_init) latch_failure("renew_stationary_confirmation");
     RCLCPP_WARN(g_node->get_logger(), "Reset");
@@ -1726,7 +1747,9 @@ public:
       }
       if(loop_detect == 1 && win_count>0)
       {
+        if(jump::trace.active) jump::trace.state("loop_begin",x_curr);
         loop_update(); last_pos = x_curr.p; jour = 0;
+        if(jump::trace.active) jump::trace.state("loop_end",x_curr);
       }
 
       if(n->get_parameter("finish").as_bool()) is_finish=true;
@@ -1789,6 +1812,8 @@ public:
         continue;
       }
 
+      auto &tr=jump::trace;
+      if(tr.active){tr.begin(odom_ekf.pcl_end_time);tr.emit("sync",int(motion_init_flag),win_count,backlog,navigation.map_odom.matrix());}
       using T=review::Timings;
       review::perf.elapsed(T::Sync,sync_start);
       review::perf.add(T::Backlog,backlog-1);
@@ -1802,6 +1827,7 @@ public:
         int init = static_init ? initialize_stationary(imus,voxhess,pcl_curr)
                                : initialization(imus,hess,voxhess,pwld,pcl_curr);
 
+        if(tr.active) tr.emit("init",init);
         if(init == 1)
         {
           motion_init_flag = 0;
@@ -1872,6 +1898,7 @@ public:
           printf("GIS_TRACK %.9f full=%d partial=%d since_full=%d degrade_cnt=%d reset_bound=%d invalid=%d\n",
                  x_curr.t,int(full_quality),int(partial_tracking),tracking_budget.since_full,
                  degrade_cnt,degrade_bound,gis_invalid_iterations);
+        if(tr.active) {tr.emit("gate",int(full_quality),int(partial_tracking),degrade_cnt,degrade_bound);tr.state("online",x_curr);}
         report_status(full_quality ? "tracking" : "degraded");
         pwld.clear();
         pvec_update(pptr, x_curr, pwld);
@@ -1896,6 +1923,7 @@ public:
         t2 = get_time_sec();
 
         multi_recut(surf_map_slide, win_count, x_buf, voxhess, sws);
+        if(tr.active) tr.emit("map",win_count,surf_map.size(),voxhess.plvec_voxels.size());
         t3 = get_time_sec();
 
         if(degrade_cnt > degrade_bound)
@@ -1922,6 +1950,7 @@ public:
       {
         t4 = get_time_sec();
 
+        if(tr.active) tr.state("ba0",x_buf[win_count-1]);
         if(g_update == 2)
         {
           LI_BA_OptimizerGravity opt_lsv;
@@ -1951,13 +1980,16 @@ public:
         buf_lba2loop.push_back(bl);
         mtx_loop.unlock();
 
+        if(tr.active){tr.state("ba1",x_buf[win_count-1]);tr.state("write0",x_curr);}
         x_curr.R = x_buf[win_count-1].R;
         x_curr.p = x_buf[win_count-1].p;
+        if(tr.active) tr.state("write1",x_curr);
         t5 = get_time_sec();
 
         ResultOutput::instance().pub_localmap(mgsize, sessionNames.size()-1, pvec_buf, x_buf);
 
         multi_margi(surf_map_slide, jour, win_count, x_buf, voxhess, sws[0]);
+        if(tr.active) tr.emit("margi",win_base,mgsize,surf_map.size(),surf_map_slide.size());
         t6 = get_time_sec();
         review::perf.add(T::LocalBA,1000*(t5-t4));
         if(!was_initializing) review::perf.add(T::Map,1000*((t3-t1)+(t6-t5)));
