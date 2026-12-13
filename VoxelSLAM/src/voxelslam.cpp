@@ -573,6 +573,8 @@ public:
     double t0 = get_time_sec();
     double converge_thre = 0.05;
     int converge_times = 0;
+    double cost0=NAN,cost1=NAN;
+    int checked=0,stop=0,attemptIters=0;
     bool is_degrade = true;
     Eigen::Vector3d eigvalue; eigvalue.setZero();
     for(int iterCnt = 0; iterCnt < 10; iterCnt++)
@@ -632,13 +634,15 @@ public:
         iter->second->tras_opt(voxhess);
       }
 
-      if(voxhess.plvec_voxels.size() < 10)
-        break;
+      ++attemptIters;
+      if(voxhess.plvec_voxels.size() < 10) {stop=1;break;}
       LI_BA_OptimizerGravity opt_lsv;
       vector<double> resis;
       opt_lsv.damping_iter(x_buf, voxhess, imu_pre_buf, resis, hess, 3);
       if(hess->size()==0 || resis.size()<2 || !std::isfinite(resis[0]) ||
-         !std::isfinite(resis[1]) || resis[0]==0) { converge_flag=0; break; }
+         !std::isfinite(resis[1]) || resis[0]==0) { stop=2;converge_flag=0; break; }
+      cost0=resis[0];cost1=resis[1];
+      jump::trace.emit("init_iter",iterCnt,voxhess.plvec_voxels.size(),cost0,cost1,x_buf[0].g.norm());
       Eigen::Matrix3d nnt; nnt.setZero();
 
       printf("%d: %lf %lf %lf: %lf %lf\n", iterCnt, x_buf[0].g[0], x_buf[0].g[1], x_buf[0].g[2], x_buf[0].g.norm(), fabs(resis[0] - resis[1]) / resis[0]);
@@ -661,7 +665,7 @@ public:
           nnt += v3 * v3.transpose();
         }
         Eigen::SelfAdjointEigenSolver<Eigen::Matrix3d> saes(nnt);
-        eigvalue = saes.eigenvalues();
+        ++checked; eigvalue = saes.eigenvalues();
         is_degrade = eigvalue[0] < 15 ? true : false;
 
         converge_thre = 0.01;
@@ -680,6 +684,8 @@ public:
     plane_eigen_value_thre=eigen_value_array_orig;
     x_curr = x_buf[win_size - 1];
     double gnm = x_curr.g.norm();
+    jump::trace.emit("init_result",win_size,imu_pre_buf.size(),voxhess.plvec_voxels.size(),
+        eigvalue,gnm,cost0,cost1,converge_flag,int(is_degrade),checked,stop,attemptIters,beg_times.front());
     if(!std::isfinite(gnm) || is_degrade || gnm < 9.6 || gnm > 10.0)
     {
       converge_flag = 0;
@@ -743,6 +749,14 @@ public:
   int gis_min_rank=4, gis_min_matches=30, gis_partial_max_scans=20;
   double gis_length_m=1.0, gis_relative=0.01, gis_absolute=1e-6;
   gis::Spectrum gis_spectrum;
+  int delay_scans=0;
+  bool frozen_delay=false;
+  static size_t planeLeaves(const OctoTree* root) {
+    if(!root->octo_state) return root->plane.is_plane;
+    size_t total=0;
+    for(auto child:root->leaves) if(child) total+=planeLeaves(child);
+    return total;
+  }
   int gis_projected_iterations=0, gis_invalid_iterations=0;
   Eigen::Vector3d normal_eigenvalues=Eigen::Vector3d::Zero();
 
@@ -818,6 +832,10 @@ public:
     get_param<int>(n,"Trace/last",tr.last,299);
     get_param<string>(n,"Trace/path",tr.path,"");
     get_param<string>(n,"Trace/dataset",tr.dataset,"");
+    get_param<int>(n,"Trace/delay_scans",delay_scans,0);
+    get_param<bool>(n,"Trace/frozen",frozen_delay,false);
+    if(delay_scans<0 || delay_scans>30 || (delay_scans && !tr.active))
+      throw std::invalid_argument("finite diagnostic only");
     tr.start();
     get_param<bool>(n,"Model/single_deskew",odom_ekf.single_deskew,true);
     Initialization::instance().single_deskew=odom_ekf.single_deskew;
@@ -1030,7 +1048,12 @@ public:
   bool lio_state_estimation(PVecPtr pptr)
   {
     IMUST x_prop = x_curr;
-    auto &tr=jump::trace; if(tr.active) tr.state("prop",x_prop);
+    auto &tr=jump::trace; if(tr.active) {
+      tr.state("prop",x_prop);
+      size_t count=0;
+      for(auto &root:surf_map) count+=planeLeaves(root.second);
+      tr.emit("population",pptr->size(),count);
+    }
 
     const int num_max_iter = 4;
     bool EKF_stop_flg = 0, flg_EKF_converged = 0;
@@ -1257,6 +1280,7 @@ public:
           valid++;
         }
       }
+      jump::trace.emit("kd",valid);
 
       H_T_H.block<6, 6>(0, 0) = HTH;
       Eigen::Matrix<double, DIM, DIM> K_1 = (H_T_H + cov_inv / 1000).inverse();
@@ -1736,6 +1760,8 @@ public:
     vector<deque<sensor_msgs::msg::Imu::SharedPtr>> vec_imus;
     bool release_flag = false;
     int degrade_cnt = 0;
+    int trigger=-1;
+    bool delay_used=false;
     gis::TrackingBudget tracking_budget;
     LidarFactor voxhess(win_size);
     const int mgsize = 1;
@@ -1813,7 +1839,7 @@ public:
       }
 
       auto &tr=jump::trace;
-      if(tr.active){tr.begin(odom_ekf.pcl_end_time);tr.emit("sync",int(motion_init_flag),win_count,backlog,navigation.map_odom.matrix());}
+      if(tr.active){tr.begin(odom_ekf.pcl_end_time);tr.emit("input",pcl_curr->size(),imus.size());tr.emit("sync",int(motion_init_flag),win_count,backlog,navigation.map_odom.matrix());}
       using T=review::Timings;
       review::perf.elapsed(T::Sync,sync_start);
       review::perf.add(T::Backlog,backlog-1);
@@ -1899,7 +1925,21 @@ public:
                  x_curr.t,int(full_quality),int(partial_tracking),tracking_budget.since_full,
                  degrade_cnt,degrade_bound,gis_invalid_iterations);
         if(tr.active) {tr.emit("gate",int(full_quality),int(partial_tracking),degrade_cnt,degrade_bound);tr.state("online",x_curr);}
-        report_status(full_quality ? "tracking" : "degraded");
+        if(!delay_used && delay_scans && degrade_cnt>degrade_bound) {
+          trigger=tr.scan;
+          delay_used=true;
+        }
+        const bool holding=trigger>=0 && tr.scan-trigger<delay_scans;
+        if(trigger>=0) {
+          tr.emit("hold",trigger,tr.scan-trigger,int(frozen_delay),int(degrade_cnt>degrade_bound));
+          if(!x_curr.cov.isApprox(x_curr.cov.transpose(),1e-6) ||
+             Eigen::MatrixXd(x_curr.cov).llt().info()!=Eigen::Success || x_curr.v.norm()>100 ||
+             !gis_spectrum.valid || !valid_state(x_curr)) {
+            std::fflush(tr.out); throw std::runtime_error("unsafe diagnostic state");
+          }
+        }
+        report_status(trigger>=0 ? "diagnostic_hold" : (full_quality ? "tracking" : "degraded"));
+        if(holding && frozen_delay) continue;
         pwld.clear();
         pvec_update(pptr, x_curr, pwld);
         ResultOutput::instance().pub_localtraj(pwld,x_curr);
@@ -1926,8 +1966,9 @@ public:
         if(tr.active) tr.emit("map",win_count,surf_map.size(),voxhess.plvec_voxels.size());
         t3 = get_time_sec();
 
-        if(degrade_cnt > degrade_bound)
+        if(!holding && (trigger>=0 || degrade_cnt > degrade_bound))
         {
+          trigger=-1;
           tracking_budget.reset();
           degrade_cnt = 0;
           system_reset(imus);
